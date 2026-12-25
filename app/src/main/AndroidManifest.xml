@@ -1,0 +1,141 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+
+    <!-- CAM KẾT OFFLINE 100%: Chủ động loại bỏ mọi quyền INTERNET kể cả từ thư viện phụ thuộc -->
+    <uses-permission
+        android:name="android.permission.INTERNET"
+        tools:node="remove" />
+    <uses-permission
+        android:name="android.permission.ACCESS_NETWORK_STATE"
+        tools:node="remove" />
+
+    <!-- Quyền thông báo & Foreground Service cho nút Kill Switch khẩn cấp -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+
+    <!-- Quyền cho tính năng Hẹn giờ Gọi điện & Gửi tin nhắn (ScheduledTaskManager) -->
+    <uses-permission android:name="android.permission.CALL_PHONE" />
+    <uses-permission android:name="android.permission.SEND_SMS" />
+    <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+
+    <uses-feature
+        android:name="android.hardware.telephony"
+        android:required="false" />
+
+    <!-- Quyền đọc thư mục Documents/Models trên các thiết bị Android cũ (<= Android 12) -->
+    <uses-permission
+        android:name="android.permission.READ_EXTERNAL_STORAGE"
+        android:maxSdkVersion="32" />
+
+    <!-- Cho phép truy vấn Intent mở ứng dụng trên Android 11+ (trừ các app trong SafetyGuard) -->
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.LAUNCHER" />
+        </intent>
+    </queries>
+
+    <application
+        android:name=".AgentApp"
+        android:allowBackup="false"
+        android:icon="@mipmap/ic_launcher"
+        android:roundIcon="@mipmap/ic_launcher_round"
+        android:label="@string/app_name"
+        android:supportsRtl="true"
+        android:theme="@style/Theme.OfflineLocalAiAgent">
+
+        <activity
+            android:name=".ui.MainActivity"
+            android:exported="true"
+            android:windowSoftInputMode="adjustResize">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <!-- Dịch vụ đọc & tự động trả lời thông báo ngầm qua RemoteInput -->
+        <service
+            android:name=".service.NotificationReplyService"
+            android:exported="true"
+            android:label="@string/notification_service_label"
+            android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
+            <intent-filter>
+                <action android:name="android.service.notification.NotificationListenerService" />
+            </intent-filter>
+        </service>
+
+        <!-- Dịch vụ hỗ trợ điều khiển ứng dụng khác theo lệnh JSON & lịch hẹn Zalo/Messenger -->
+        <service
+            android:name=".service.AgentAccessibilityService"
+            android:exported="true"
+            android:label="@string/accessibility_service_label"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.accessibilityservice"
+                android:resource="@xml/accessibility_service_config" />
+        </service>
+
+        <!-- Foreground Service hiển thị Persistent Notification kèm nút Kill Switch -->
+        <service
+            android:name=".service.AgentMonitorService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Hiển thị thanh trạng thái bảo vệ an toàn và nút Kill Switch khẩn cấp cho Local AI Agent." />
+        </service>
+
+        <!-- Receiver xử lý nút Kill Switch bấm trực tiếp từ Persistent Notification -->
+        <receiver
+            android:name=".service.KillSwitchReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="vn.offlineai.agent.ACTION_KILL_SWITCH" />
+            </intent-filter>
+        </receiver>
+
+        <!-- Receiver xử lý nút Duyệt trước (Human-in-the-loop: [GỬI] / [BỎ QUA]) -->
+        <receiver
+            android:name=".service.ReplyApprovalReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="vn.offlineai.agent.ACTION_APPROVE_REPLY" />
+                <action android:name="vn.offlineai.agent.ACTION_DISMISS_REPLY" />
+            </intent-filter>
+        </receiver>
+
+        <!-- Receiver xử lý AlarmManager cho ScheduledTaskManager (Đếm ngược trước 15s, Thực hiện ngay, Hủy) -->
+        <receiver
+            android:name=".scheduler.ScheduledTaskReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="vn.offlineai.agent.ACTION_TASK_PRE_ALARM" />
+                <action android:name="vn.offlineai.agent.ACTION_TASK_EXECUTE" />
+                <action android:name="vn.offlineai.agent.ACTION_TASK_RUN_NOW" />
+                <action android:name="vn.offlineai.agent.ACTION_TASK_CANCEL" />
+            </intent-filter>
+        </receiver>
+
+        <!-- Receiver khôi phục toàn bộ lịch hẹn sau khi khởi động lại điện thoại hoặc cấp quyền Exact Alarm -->
+        <receiver
+            android:name=".scheduler.BootCompletedReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.QUICKBOOT_POWERON" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+                <action android:name="android.app.action.SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED" />
+            </intent-filter>
+        </receiver>
+
+    </application>
+
+</manifest>

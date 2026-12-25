@@ -1,0 +1,50 @@
+name: Build Debug APK
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+jobs:
+  build-apk:
+    name: Build Android Debug APK (Java 17)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout mã nguồn
+        uses: actions/checkout@v4
+
+      - name: Cài đặt JDK 17 (Temurin)
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+          cache: 'gradle'
+
+      - name: Cấp quyền thực thi cho Gradle Wrapper
+        run: chmod +x ./gradlew
+
+      - name: Chạy Unit Test kiểm chứng SafetyGuard & AI Parser
+        run: ./gradlew testDebugUnitTest --no-daemon
+
+      - name: Build Debug APK bằng Gradle
+        run: ./gradlew assembleDebug --no-daemon
+
+      - name: Kiểm tra không tồn tại quyền INTERNET trong Merged Manifest
+        run: |
+          MANIFEST_PATH="app/build/intermediates/merged_manifests/debug/processDebugManifest/AndroidManifest.xml"
+          if [ -f "$MANIFEST_PATH" ]; then
+            if grep -q "android.permission.INTERNET" "$MANIFEST_PATH"; then
+              echo "LỖI BẢO MẬT: Phát hiện quyền INTERNET trong APK!"
+              exit 1
+            fi
+            echo "Đã xác minh 100% Offline: APK KHÔNG chứa quyền INTERNET."
+          fi
+
+      - name: Upload Artifact app-debug.apk
+        uses: actions/upload-artifact@v4
+        with:
+          name: app-debug.apk
+          path: app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error

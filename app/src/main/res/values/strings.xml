@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Offline AI Agent</string>
+    <string name="notification_service_label">Offline AI Auto-Reply Listener</string>
+    <string name="accessibility_service_label">Offline AI Accessibility Controller</string>
+    <string name="accessibility_service_description">Cho phép Local AI Agent chạy offline đọc giao diện và thực hiện thao tác tự động trên các ứng dụng được phép. Tuyệt đối tự động ngắt khi gặp ứng dụng ngân hàng, ví điện tử và tài chính trong SafetyGuard.</string>
+</resources>

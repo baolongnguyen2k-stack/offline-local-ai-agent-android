@@ -377,7 +377,7 @@ private fun OverviewTabContent(
     onClearLogs: () -> Unit
 ) {
     var jsonCommandDraft by rememberSaveable {
-        mutableStateOf("""{"action":"OPEN_APP","packageName":"com.zing.zalo"}""")
+        mutableStateOf("""{"action":"OPEN_APP","target_pkg":"com.zing.zalo","reason":"Mở ứng dụng Zalo"}""")
     }
 
     if (bypassWarning != null && settings.batteryThermalGuardEnabled) {
@@ -606,7 +606,7 @@ private fun OverviewTabContent(
             }
             OutlinedButton(
                 onClick = {
-                    val momoTest = """{"action":"OPEN_APP","packageName":"com.mservice.momotransfer"}"""
+                    val momoTest = """{"action":"OPEN_APP","target_pkg":"com.mservice.momotransfer","reason":"Test SafetyGuard"}"""
                     jsonCommandDraft = momoTest
                     onExecuteJson(momoTest)
                 }

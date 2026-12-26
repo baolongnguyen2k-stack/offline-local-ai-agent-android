@@ -419,28 +419,29 @@ class OfflineAiEngine(context: Context) {
     ): String = withContext(Dispatchers.Default) {
         val bypassReason = checkBatteryThermalBypass(batteryThermalGuardEnabled)
         if (bypassReason != null) {
-            return@withContext """{"action":"NONE","reason":"Tạm ngưng AI nặng do $bypassReason"}"""
+            return@withContext """{"action":"IGNORE","reason":"Tạm ngưng AI nặng do $bypassReason"}"""
         }
 
         val activeEngine = llmInference
-            ?: return@withContext """{"action":"READ_SCREEN","reason":"Chưa nạp file model .task/.bin"}"""
+            ?: return@withContext """{"action":"WAIT","reason":"Chưa nạp file model .task/.bin"}"""
 
         val prompt = buildString {
             appendLine("<start_of_turn>user")
-            appendLine("Bạn là Android Accessibility AI Agent chạy offline. Chỉ xuất DUY NHẤT 1 JSON hợp lệ:")
-            appendLine("""- {"action":"OPEN_APP","packageName":"com.zing.zalo"}""")
-            appendLine("""- {"action":"CLICK","text":"Gửi","viewId":"","contentDesc":""}""")
-            appendLine("""- {"action":"SET_TEXT","text":"Xin chào","targetText":"Nhập tin nhắn"}""")
-            appendLine("""- {"action":"SWIPE","startX":500,"startY":1400,"endX":500,"endY":400,"durationMs":350}""")
-            appendLine("""- {"action":"BACK"} hoặc {"action":"HOME"}""")
-            appendLine("Cây giao diện đã nén:\n${screenSummary.take(1500)}")
+            appendLine("Bạn là Android Accessibility AI Agent chạy offline. Chỉ xuất DUY NHẤT 1 JSON hợp lệ theo schema AgentCommand:")
+            appendLine("""- Mở app: {"action":"OPEN_APP","target_pkg":"com.zing.zalo","reason":"Mở Zalo"}""")
+            appendLine("""- Bấm node theo target_id: {"action":"CLICK","target_id":2,"reason":"Bấm nút Gửi"}""")
+            appendLine("""- Nhập chữ: {"action":"TYPE_TEXT","target_id":1,"text":"Xin chào","require_confirm":true,"reason":"Nhập tin nhắn"}""")
+            appendLine("""- Tóm tắt lên đồng hồ (<60 ký tự): {"action":"SUMMARIZE_HUD","text":"Họp lúc 19h30","priority":"HIGH"}""")
+            appendLine("""- Điều hướng: {"action":"SCROLL"}, {"action":"BACK"}, {"action":"HOME"}, {"action":"WAIT"}, {"action":"DONE"}""")
+            appendLine("Cây giao diện đã nén (mỗi phần tử có #id):")
+            appendLine(screenSummary.take(1500))
             appendLine("Yêu cầu: $userInstruction")
             append("<end_of_turn>\n<start_of_turn>model\n")
         }
 
         val raw = runInferencePrompt(activeEngine, prompt, temperature = 0.1f)
         extractFirstJsonObject(raw)
-            ?: """{"action":"NONE","reason":"Model không trả về JSON hợp lệ"}"""
+            ?: """{"action":"IGNORE","reason":"Model không trả về JSON hợp lệ"}"""
     }
 
     private suspend fun runInferencePrompt(

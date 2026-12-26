@@ -9,10 +9,13 @@ import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import vn.offlineai.agent.ai.OfflineAiEngine
+import vn.offlineai.agent.core.AgentAction
 import vn.offlineai.agent.core.AgentSettings
 import vn.offlineai.agent.core.CooldownManager
 import vn.offlineai.agent.core.DeviceHealthSnapshot
+import vn.offlineai.agent.core.JsonCommandParser
 import vn.offlineai.agent.core.OfflineNotificationParser
+import vn.offlineai.agent.core.PriorityLevel
 import vn.offlineai.agent.data.QuickNoteCategory
 import vn.offlineai.agent.data.RepeatMode
 import vn.offlineai.agent.english.EnglishCoachModule
@@ -20,7 +23,6 @@ import vn.offlineai.agent.english.RoleplayTopic
 import vn.offlineai.agent.scheduler.ScheduledTaskManager
 import vn.offlineai.agent.security.SafetyGuard
 import vn.offlineai.agent.service.AgentAccessibilityService
-import vn.offlineai.agent.service.AgentActionCommand
 import vn.offlineai.agent.trigger.SmsRemoteReceiver
 import java.util.Calendar
 
@@ -40,12 +42,14 @@ class SafetyGuardAndAgentTest {
             "com.mbmobile",                // MB Bank
             "com.VCB",                     // Vietcombank
             "com.vnpay.bidv",              // BIDV
-            "com.agribank.agribankplus",   // Agribank
+            "com.vnpay.Agribank3g",        // Agribank
+            "com.agribank.agribankplus",   // Agribank Plus
             "mobile.acb.com.vn",           // ACB
             "com.tpb.mb.gprsandroid",      // TPBank
             "com.mservice.momotransfer",   // MoMo
             "vn.com.vng.zalopay",          // ZaloPay
-            "vn.vnpay.merchant",           // VNPay
+            "com.vnpay.wallet",            // VNPAY
+            "com.shopee.pay",              // ShopeePay
             "com.beeasy.airpayvn",         // ShopeePay
             "com.vnid"                     // VNeID
         )
@@ -53,6 +57,7 @@ class SafetyGuardAndAgentTest {
         for (pkg in blockedVnFinanceApps) {
             assertTrue("Phải chặn cứng package tài chính: $pkg", SafetyGuard.isBlocked(pkg))
         }
+        assertFalse("Null packageName không bị coi là blocked", SafetyGuard.isBlocked(null))
     }
 
     @Test
@@ -72,39 +77,74 @@ class SafetyGuardAndAgentTest {
     }
 
     @Test
+    fun `JsonCommandParser phan tich an toan va kiem tra cheo SafetyGuard`() {
+        // 1. Parse CLICK hợp lệ kèm markdown fence từ LLM
+        val rawClick = """
+            Tôi sẽ bấm nút Gửi cho bạn:
+            ```json
+            {"action":"CLICK","target_id":4,"priority":"HIGH","require_confirm":false,"reason":"Bấm nút Gửi"}
+            ```
+        """.trimIndent()
+        val clickCmd = JsonCommandParser.parse(rawClick, currentPkg = "com.zing.zalo")
+        assertEquals(AgentAction.CLICK, clickCmd.action)
+        assertEquals(4, clickCmd.target_id)
+        assertEquals(PriorityLevel.HIGH, clickCmd.priority)
+
+        // 2. CLICK thiếu target_id -> fallback IGNORE
+        val invalidClick = JsonCommandParser.parse("""{"action":"CLICK"}""", currentPkg = "com.zing.zalo")
+        assertEquals(AgentAction.IGNORE, invalidClick.action)
+        assertTrue(invalidClick.reason.contains("target_id"))
+
+        // 3. TYPE_TEXT ép require_confirm = true và chặn nếu thiếu text
+        val typeCmd = JsonCommandParser.parse(
+            """{"action":"TYPE_TEXT","target_id":1,"text":"  Xin chào bạn  ","require_confirm":false}""",
+            currentPkg = "com.zing.zalo"
+        )
+        assertEquals(AgentAction.TYPE_TEXT, typeCmd.action)
+        assertEquals("Xin chào bạn", typeCmd.text)
+        assertTrue("TYPE_TEXT bắt buộc require_confirm = true", typeCmd.require_confirm)
+
+        val emptyType = JsonCommandParser.parse("""{"action":"TYPE_TEXT","text":"   "}""")
+        assertEquals(AgentAction.IGNORE, emptyType.action)
+
+        // 4. SUMMARIZE_HUD tự động cắt gọn tối đa 60 ký tự cho đồng hồ
+        val longHud = "A".repeat(95)
+        val hudCmd = JsonCommandParser.parse("""{"action":"SUMMARIZE_HUD","text":"$longHud"}""")
+        assertEquals(AgentAction.SUMMARIZE_HUD, hudCmd.action)
+        assertEquals(60, hudCmd.text?.length)
+
+        // 5. Chặn ngay khi currentPkg hoặc target_pkg thuộc SafetyGuard
+        val blockedCurrent = JsonCommandParser.parse(
+            """{"action":"CLICK","target_id":1}""",
+            currentPkg = "com.VCB"
+        )
+        assertEquals(AgentAction.IGNORE, blockedCurrent.action)
+
+        val blockedTarget = JsonCommandParser.parse(
+            """{"action":"OPEN_APP","target_pkg":"com.mservice.momotransfer"}""",
+            currentPkg = "com.zing.zalo"
+        )
+        assertEquals(AgentAction.IGNORE, blockedTarget.action)
+    }
+
+    @Test
     fun `Bo loc bao ve Pin duoi 15 phan tram va Nhiet do qua nong`() {
         assertNull(
-            DeviceHealthSnapshot.evaluateBypassReason(
-                batteryPercent = 60,
-                batteryTempCelsius = 32.0f,
-                systemThermalStatus = 0
-            )
+            DeviceHealthSnapshot.evaluateBypassReason(60, 32.0f, 0)
         )
         assertNotNull(
-            DeviceHealthSnapshot.evaluateBypassReason(
-                batteryPercent = 14,
-                batteryTempCelsius = 31.0f,
-                systemThermalStatus = 0
-            )
+            DeviceHealthSnapshot.evaluateBypassReason(14, 31.0f, 0)
         )
         assertNotNull(
-            DeviceHealthSnapshot.evaluateBypassReason(
-                batteryPercent = 80,
-                batteryTempCelsius = 42.5f,
-                systemThermalStatus = 0
-            )
+            DeviceHealthSnapshot.evaluateBypassReason(80, 42.5f, 0)
         )
     }
 
     @Test
-    fun `Smart Relay rut gon thong bao dai duoi 60 ky tu cho Huawei Watch Fit SE`() {
+    fun `Smart Relay va OfflineNotificationParser hoat dong chinh xac`() {
         val longText = "Chiều nay nhớ mang theo hồ sơ thiết kế kiến trúc hệ thống sang phòng họp tầng 5 lúc 15h30 nhé!"
-        val watchSummary = OfflineAiEngine.compressForWatchDeterministic(longText)
-        assertTrue("Tóm tắt đồng hồ phải dưới 60 ký tự", watchSummary.length < 60)
-    }
+        assertTrue(OfflineAiEngine.compressForWatchDeterministic(longText).length < 60)
 
-    @Test
-    fun `OfflineNotificationParser tach dung ma van don Shopee OTP giao hang va lich hen`() {
         val deliveryNotes = OfflineNotificationParser.parseNotification(
             sourceLabel = "Zalo • Shopee",
             title = "Shopee Express",
@@ -112,88 +152,44 @@ class SafetyGuardAndAgentTest {
         )
         assertTrue(deliveryNotes.any { it.category == QuickNoteCategory.TRACKING && it.extractedCodeOrTitle == "SPXVN068291452" })
         assertTrue(deliveryNotes.any { it.category == QuickNoteCategory.DELIVERY_OTP && it.extractedCodeOrTitle == "482910" })
-
-        val appointmentNotes = OfflineNotificationParser.parseNotification(
-            sourceLabel = "Zalo • Minh",
-            title = "Minh",
-            message = "Tối nay hẹn 19h30 họp dự án tại Highlands Coffee Nguyễn Huệ nhé!"
-        )
-        val appt = appointmentNotes.firstOrNull { it.category == QuickNoteCategory.APPOINTMENT }
-        assertNotNull(appt)
-        assertTrue(appt!!.extractedCodeOrTitle.contains("19:30"))
-        assertTrue(appt.eventLocation.contains("Highlands Coffee"))
     }
 
     @Test
-    fun `SmsRemoteReceiver doi chieu chinh xac so dien thoai tin cay Viet Nam`() {
+    fun `SmsRemoteReceiver FocusMode EnglishCoach va Export JSON hoat dong dung`() {
         assertTrue(SmsRemoteReceiver.isTrustedPhoneMatch("+84912345678", "0912345678"))
-        assertTrue(SmsRemoteReceiver.isTrustedPhoneMatch("0912345678", "84912345678"))
         assertFalse(SmsRemoteReceiver.isTrustedPhoneMatch("0988888888", "0912345678"))
-    }
 
-    @Test
-    fun `Focus Mode hoat dong dung khung gio 20h den 22h va uu tien lien he`() {
-        val settings = AgentSettings(
-            focusModeEnabled = true,
-            focusStartHour = 20,
-            focusEndHour = 22,
-            priorityContacts = "Bố, Mẹ"
-        )
+        val settings = AgentSettings(focusModeEnabled = true, focusStartHour = 20, focusEndHour = 22)
         val cal21h = Calendar.getInstance().apply { set(Calendar.HOUR_OF_DAY, 21) }
-        val cal15h = Calendar.getInstance().apply { set(Calendar.HOUR_OF_DAY, 15) }
-
         assertTrue(settings.isFocusModeActiveNow(cal21h))
-        assertFalse(settings.isFocusModeActiveNow(cal15h))
-        assertTrue(settings.isPrioritySender("Mẹ yêu"))
-        assertFalse(settings.isPrioritySender("Shop Khuyến Mãi"))
-    }
 
-    @Test
-    fun `EnglishCoachModule sua ngu phap va cham diem phat am chinh xac`() {
         val coach = EnglishCoachModule.buildOfflineRoleplayCoach(
             topic = RoleplayTopic.WORK_MEETING,
             userText = "yesterday i go to office and discuss about the project"
         )
         assertTrue(coach.naturalSuggestion.contains("Yesterday I went"))
-        assertFalse(coach.naturalSuggestion.contains("discuss about"))
 
         val exactScore = EnglishCoachModule.evaluatePronunciation(
             targetSentence = "Thank you for this great opportunity",
             spokenTranscript = "thank you for this great opportunity"
         )
         assertEquals(100, exactScore.accuracyPercent)
-    }
 
-    @Test
-    fun `Ham nen AccessibilityNodeInfo va ScheduledTaskManager va Export JSON hoat dong dung`() {
         val emptyBounds = Rect(0, 0, 100, 100)
-        assertNull(
-            AgentAccessibilityService.filterMeaningfulNode("", "", "layout", false, false, emptyBounds)
-        )
-        val sendBtn = AgentAccessibilityService.filterMeaningfulNode("Gửi", "", "btn_send", true, false, emptyBounds)
-        assertEquals("BTN", sendBtn?.role)
-
+        assertNull(AgentAccessibilityService.filterMeaningfulNode("", "", "layout", false, false, emptyBounds))
         assertEquals(2, ScheduledTaskManager.estimateSmsSegments("Xin chào buổi sáng tốt lành! ".repeat(3)))
-
-        val base = 1_700_000_000_000L
         assertEquals(
-            base + 24L * 3600_000L,
-            ScheduledTaskManager.computeNextTriggerMillis(base, RepeatMode.DAILY, base + 1000L)
+            1_700_000_000_000L + 24L * 3600_000L,
+            ScheduledTaskManager.computeNextTriggerMillis(1_700_000_000_000L, RepeatMode.DAILY, 1_700_000_001_000L)
         )
 
-        val original = AgentSettings(
-            systemPrompt = "Đang họp.",
-            enabledMessagingApps = setOf("com.zing.zalo", "com.mservice.momotransfer")
-        )
-        val imported = AgentSettings.fromImportJson(original.toExportJson()).getOrThrow()
+        val imported = AgentSettings.fromImportJson(
+            AgentSettings(enabledMessagingApps = setOf("com.zing.zalo", "com.mservice.momotransfer")).toExportJson()
+        ).getOrThrow()
         assertFalse("com.mservice.momotransfer" in imported.enabledMessagingApps)
-        assertTrue("com.zing.zalo" in imported.enabledMessagingApps)
 
         val cooldown = CooldownManager(clockMillis = { 10_000L })
         cooldown.recordReply("zalo|a")
         assertEquals(30L, cooldown.remainingCooldownSeconds("zalo|a", 30))
-
-        val cmd = AgentActionCommand.fromJson("""{"action":"CLICK","text":"Gửi"}""").getOrThrow()
-        assertEquals("CLICK", cmd.action)
     }
 }

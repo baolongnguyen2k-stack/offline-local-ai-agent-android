@@ -28,7 +28,7 @@ jobs:
       - name: Cấp quyền thực thi cho Gradle Wrapper
         run: chmod +x ./gradlew
 
-      - name: Chạy Unit Test kiểm chứng toàn bộ Module v2.0
+      - name: Chạy Unit Test kiểm chứng SafetyGuard & JsonCommandParser v2.1
         run: ./gradlew testDebugUnitTest --no-daemon
 
       - name: Build Debug APK bằng Gradle
@@ -52,16 +52,16 @@ jobs:
           path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
 
-      - name: Xuất bản trực tiếp app-debug.apk lên GitHub Releases (v2.0.0)
+      - name: Xuất bản trực tiếp app-debug.apk lên GitHub Releases (v2.1.0)
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          if gh release view v2.0.0 >/dev/null 2>&1; then
-            gh release upload v2.0.0 app/build/outputs/apk/debug/app-debug.apk --clobber
+          if gh release view v2.1.0 >/dev/null 2>&1; then
+            gh release upload v2.1.0 app/build/outputs/apk/debug/app-debug.apk --clobber
           else
-            gh release create v2.0.0 app/build/outputs/apk/debug/app-debug.apk \
+            gh release create v2.1.0 app/build/outputs/apk/debug/app-debug.apk \
               --target "${{ github.sha }}" \
               --latest \
-              --title "v2.0.0 — Offline Local AI Agent & English Coach (Pro UI)" \
-              --notes "Bản nâng cấp v2.0.0 (Offline 100%, không quyền INTERNET): Giao diện 5 Tab chuyên nghiệp + Icon mới, sửa lỗi overlay Samsung One UI cho Zalo/Messenger, Smart Relay cho Huawei Watch Fit SE, Offline Parser bắt mã vận đơn/lịch hẹn, Quick Tile, Bong bóng nổi, Bluetooth TTS/Wi-Fi/Focus/SMS từ xa, và EnglishCoachModule (Roleplay, IPA Flashcard, TTS/STT, nhắc học 20:00)."
+              --title "v2.1.0 — Tích hợp JsonCommandParser & Sửa bấm nút Gửi Zalo/Messenger" \
+              --notes "Bản cập nhật v2.1.0 (Offline 100%): Tích hợp bộ phân tích lệnh kotlinx.serialization JsonCommandParser (AgentCommand / target_id / SafetyGuard hai chiều) và nâng cấp cơ chế bấm nút Gửi 4 lớp có kiểm chứng sau gửi cho Zalo & Messenger."
           fi

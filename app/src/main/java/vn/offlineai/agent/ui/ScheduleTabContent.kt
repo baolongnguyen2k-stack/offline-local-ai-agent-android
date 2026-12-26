@@ -17,18 +17,19 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Message
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
-import androidx.compose.material.icons.filled.Message
+import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -60,6 +61,13 @@ import vn.offlineai.agent.data.ScheduledTask
 import vn.offlineai.agent.data.TaskExecutionHistory
 import vn.offlineai.agent.data.TaskType
 import vn.offlineai.agent.scheduler.ScheduledTaskManager
+import vn.offlineai.agent.ui.theme.AgentAmber
+import vn.offlineai.agent.ui.theme.AgentBorderSubtle
+import vn.offlineai.agent.ui.theme.AgentCyan
+import vn.offlineai.agent.ui.theme.AgentEmerald
+import vn.offlineai.agent.ui.theme.AgentEmeraldSoft
+import vn.offlineai.agent.ui.theme.AgentSurfaceCard
+import vn.offlineai.agent.ui.theme.AgentSurfaceElevated
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
@@ -68,6 +76,8 @@ import java.util.Locale
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ScheduleTabContent(
+    dryRunEnabled: Boolean,
+    onDisableDryRunForRealRun: () -> Unit,
     tasks: List<ScheduledTask>,
     history: List<TaskExecutionHistory>,
     onSaveTask: (ScheduledTask) -> Unit,
@@ -89,66 +99,82 @@ fun ScheduleTabContent(
     }
 
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        // Thanh tiêu đề + nút thêm lịch hẹn mới
-        Card(
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-            shape = RoundedCornerShape(14.dp),
-            modifier = Modifier
-                .fillMaxWidth()
-                .border(1.dp, Color(0xFF1E293B), RoundedCornerShape(14.dp))
-        ) {
-            Column(modifier = Modifier.padding(14.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text("Hẹn giờ Gọi điện & Gửi tin nhắn", fontWeight = FontWeight.Bold, fontSize = 15.sp)
-                        Text(
-                            "Lưu Room/SQLite bền vững qua khởi động lại • Đếm ngược trước 15 giây.",
-                            fontSize = 11.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                    Button(
-                        onClick = {
-                            editingTask = null
-                            showEditorDialog = true
-                        }
-                    ) {
-                        Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text("Thêm mới", fontSize = 12.sp)
-                    }
+        // Banner nhắc cực rõ khi DRY_RUN đang bật để người dùng hiểu vì sao bấm Chạy ngay chưa mở Zalo/Messenger thật
+        if (dryRunEnabled) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(Color(0xFF0C4A6E).copy(alpha = 0.55f))
+                    .border(1.dp, AgentCyan.copy(alpha = 0.6f), RoundedCornerShape(14.dp))
+                    .padding(12.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(Icons.Default.Bolt, contentDescription = null, tint = AgentCyan)
+                Spacer(modifier = Modifier.width(8.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Đang ở chế độ DRY-RUN (Chạy thử ghi Log)",
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 12.5.sp,
+                        color = Color(0xFFBAE6FD)
+                    )
+                    Text(
+                        text = "Muốn Agent thực sự mở Zalo / Messenger / Gọi điện & bấm Gửi thật, hãy tắt DRY-RUN.",
+                        fontSize = 11.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                 }
-
-                Spacer(modifier = Modifier.height(10.dp))
-
-                // Bộ lọc nhanh: Tất cả / Gọi điện / Tin nhắn
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    ScheduleFilter.entries.forEach { filter ->
-                        FilterChip(
-                            selected = selectedFilter == filter,
-                            onClick = { selectedFilter = filter },
-                            label = { Text(filter.labelVi, fontSize = 12.sp) }
-                        )
-                    }
+                Spacer(modifier = Modifier.width(6.dp))
+                Button(
+                    onClick = onDisableDryRunForRealRun,
+                    colors = ButtonDefaults.buttonColors(containerColor = AgentEmerald)
+                ) {
+                    Text("Chạy thật", fontSize = 11.5.sp)
                 }
             }
         }
 
-        // Danh sách lịch hẹn
+        ProCard(
+            title = "Lịch hẹn Gọi điện & Tin nhắn",
+            subtitle = "Lưu Room/SQLite qua khởi động lại • Đánh thức đếm ngược trước 15 giây.",
+            icon = Icons.Default.Schedule,
+            accentColor = AgentEmerald,
+            trailingHeader = {
+                Button(
+                    onClick = {
+                        editingTask = null
+                        showEditorDialog = true
+                    }
+                ) {
+                    Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("Thêm lịch", fontSize = 12.sp)
+                }
+            }
+        ) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                ScheduleFilter.entries.forEach { filter ->
+                    FilterChip(
+                        selected = selectedFilter == filter,
+                        onClick = { selectedFilter = filter },
+                        label = { Text(filter.labelVi, fontSize = 12.sp) }
+                    )
+                }
+            }
+        }
+
         if (filteredTasks.isEmpty()) {
-            Card(
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                shape = RoundedCornerShape(14.dp),
-                modifier = Modifier.fillMaxWidth()
+            ProCard(
+                title = "Danh sách trống (${selectedFilter.labelVi})",
+                subtitle = "Hỗ trợ SIM_CALL, ZALO_CALL, MESSENGER_CALL, SMS_SEND, ZALO_SEND, MESSENGER_SEND.",
+                icon = Icons.AutoMirrored.Filled.Message,
+                accentColor = AgentCyan
             ) {
                 Text(
-                    text = "Chưa có lịch hẹn nào trong mục '${selectedFilter.labelVi}'. Bấm 'Thêm mới' để tạo lịch gọi SIM/Zalo/Messenger hoặc gửi SMS/Zalo/Messenger.",
+                    text = "Bấm nút 'Thêm lịch' ở góc phải để tạo lịch gọi điện hoặc nhắn tin tự động.",
                     fontSize = 12.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(16.dp)
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
         } else {
@@ -166,72 +192,62 @@ fun ScheduleTabContent(
             }
         }
 
-        // Khối Lịch sử đã chạy
-        Card(
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-            shape = RoundedCornerShape(14.dp),
-            modifier = Modifier
-                .fillMaxWidth()
-                .border(1.dp, Color(0xFF1E293B), RoundedCornerShape(14.dp))
-        ) {
-            Column(modifier = Modifier.padding(14.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Text("Lịch sử đã chạy (${history.size})", fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                    if (history.isNotEmpty()) {
-                        TextButton(onClick = onClearHistory) {
-                            Text("Xóa lịch sử", fontSize = 12.sp)
-                        }
+        ProCard(
+            title = "Lịch sử đã chạy (${history.size})",
+            subtitle = "Ghi nhận chi tiết trạng thái thực thi từng tác vụ.",
+            icon = Icons.Default.History,
+            accentColor = AgentCyan,
+            trailingHeader = {
+                if (history.isNotEmpty()) {
+                    TextButton(onClick = onClearHistory) {
+                        Text("Xóa lịch sử", fontSize = 11.5.sp)
                     }
                 }
-
-                if (history.isEmpty()) {
-                    Text(
-                        text = "Chưa có lịch sử thực thi.",
-                        fontSize = 12.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                } else {
-                    val fmt = remember { SimpleDateFormat("dd/MM HH:mm:ss", Locale.getDefault()) }
-                    history.take(25).forEachIndexed { idx, item ->
-                        if (idx > 0) HorizontalDivider(modifier = Modifier.padding(vertical = 6.dp))
-                        val badgeColor = when (item.status) {
-                            "SUCCESS" -> Color(0xFF34D399)
-                            "DRY_RUN" -> Color(0xFF38BDF8)
-                            "LOCKED_SKIPPED" -> Color(0xFFFBBF24)
-                            "CANCELLED" -> Color(0xFF94A3B8)
-                            else -> Color(0xFFF87171)
-                        }
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(
-                                text = "[${item.status}]",
-                                color = badgeColor,
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 11.sp,
-                                fontFamily = FontFamily.Monospace
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(
-                                text = "${item.taskType.labelVi} -> ${item.targetNameOrPhone}",
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                modifier = Modifier.weight(1f)
-                            )
-                            Text(
-                                text = fmt.format(Date(item.executedAtMillis)),
-                                fontSize = 10.sp,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
+            }
+        ) {
+            if (history.isEmpty()) {
+                Text(
+                    text = "Chưa có lịch sử thực thi.",
+                    fontSize = 12.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            } else {
+                val fmt = remember { SimpleDateFormat("dd/MM HH:mm:ss", Locale.getDefault()) }
+                history.take(25).forEachIndexed { idx, item ->
+                    if (idx > 0) HorizontalDivider(modifier = Modifier.padding(vertical = 6.dp))
+                    val badgeColor = when (item.status) {
+                        "SUCCESS" -> AgentEmeraldSoft
+                        "DRY_RUN" -> AgentCyan
+                        "LOCKED_SKIPPED" -> AgentAmber
+                        "CANCELLED" -> Color(0xFF94A3B8)
+                        else -> Color(0xFFFDA4AF)
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(
-                            text = item.detail,
+                            text = "[${item.status}]",
+                            color = badgeColor,
+                            fontWeight = FontWeight.Bold,
                             fontSize = 11.sp,
+                            fontFamily = FontFamily.Monospace
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = "${item.taskType.labelVi} -> ${item.targetNameOrPhone}",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Text(
+                            text = fmt.format(Date(item.executedAtMillis)),
+                            fontSize = 10.5.sp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
+                    Text(
+                        text = item.detail,
+                        fontSize = 11.5.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                 }
             }
         }
@@ -259,74 +275,73 @@ private fun ScheduledTaskItemCard(
 ) {
     val formatter = remember { SimpleDateFormat("dd/MM/yyyy HH:mm:ss", Locale.getDefault()) }
 
-    Card(
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        shape = RoundedCornerShape(12.dp),
+    Column(
         modifier = Modifier
             .fillMaxWidth()
-            .border(1.dp, Color(0xFF1E293B), RoundedCornerShape(12.dp))
+            .clip(RoundedCornerShape(14.dp))
+            .background(AgentSurfaceCard)
+            .border(1.dp, AgentBorderSubtle, RoundedCornerShape(14.dp))
+            .padding(13.dp)
     ) {
-        Column(modifier = Modifier.padding(12.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(
-                    imageVector = if (task.taskType.isCall) Icons.Default.Call else Icons.Default.Message,
-                    contentDescription = null,
-                    tint = if (task.isEnabled) MaterialTheme.colorScheme.primary else Color(0xFF64748B),
-                    modifier = Modifier.size(20.dp)
-                )
-                Spacer(modifier = Modifier.width(8.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "${task.taskType.labelVi} • ${task.targetNameOrPhone}",
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 14.sp
-                    )
-                    Text(
-                        text = "Giờ hẹn: ${formatter.format(Date(task.scheduledTimeMillis))} (${task.repeatMode.labelVi})",
-                        fontSize = 11.sp,
-                        color = MaterialTheme.colorScheme.secondary
-                    )
-                }
-                Switch(checked = task.isEnabled, onCheckedChange = onToggle)
-            }
-
-            if (task.taskType.requiresMessageContent && task.messageContent.isNotBlank()) {
-                Spacer(modifier = Modifier.height(6.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Icon(
+                imageVector = if (task.taskType.isCall) Icons.Default.Call else Icons.AutoMirrored.Filled.Message,
+                contentDescription = null,
+                tint = if (task.isEnabled) AgentEmerald else Color(0xFF64748B),
+                modifier = Modifier.size(20.dp)
+            )
+            Spacer(modifier = Modifier.width(9.dp))
+            Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = "Nội dung: \"${task.messageContent}\"" +
-                        if (task.aiRewrite) " (✨ AI viết lại trước 15s)" else "",
-                    fontSize = 12.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(MaterialTheme.colorScheme.surfaceVariant)
-                        .padding(8.dp)
+                    text = "${task.taskType.labelVi} • ${task.targetNameOrPhone}",
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 14.sp
+                )
+                Text(
+                    text = "${formatter.format(Date(task.scheduledTimeMillis))} • ${task.repeatMode.labelVi}",
+                    fontSize = 11.5.sp,
+                    color = AgentCyan
                 )
             }
+            Switch(checked = task.isEnabled, onCheckedChange = onToggle)
+        }
 
-            Spacer(modifier = Modifier.height(6.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.End,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                TextButton(onClick = onRunNow) {
-                    Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text("Chạy ngay", fontSize = 12.sp)
-                }
-                IconButton(onClick = onEdit) {
-                    Icon(Icons.Default.Edit, contentDescription = "Sửa", modifier = Modifier.size(18.dp))
-                }
-                IconButton(onClick = onDelete) {
-                    Icon(
-                        Icons.Default.Delete,
-                        contentDescription = "Xóa",
-                        tint = MaterialTheme.colorScheme.error,
-                        modifier = Modifier.size(18.dp)
-                    )
-                }
+        if (task.taskType.requiresMessageContent && task.messageContent.isNotBlank()) {
+            Spacer(modifier = Modifier.height(7.dp))
+            Text(
+                text = "\"${task.messageContent}\"" +
+                    if (task.aiRewrite) "  ✨ AI viết lại trước 15s" else "",
+                fontSize = 12.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(9.dp))
+                    .background(AgentSurfaceElevated)
+                    .padding(9.dp)
+            )
+        }
+
+        Spacer(modifier = Modifier.height(6.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.End,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            TextButton(onClick = onRunNow) {
+                Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(modifier = Modifier.width(4.dp))
+                Text("Chạy ngay", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+            }
+            IconButton(onClick = onEdit) {
+                Icon(Icons.Default.Edit, contentDescription = "Sửa", modifier = Modifier.size(18.dp))
+            }
+            IconButton(onClick = onDelete) {
+                Icon(
+                    Icons.Default.Delete,
+                    contentDescription = "Xóa",
+                    tint = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.size(18.dp)
+                )
             }
         }
     }
@@ -340,7 +355,7 @@ private fun ScheduleEditorDialog(
     onConfirm: (ScheduledTask) -> Unit
 ) {
     val context = LocalContext.current
-    var taskType by remember { mutableStateOf(initialTask?.taskType ?: TaskType.SMS_SEND) }
+    var taskType by remember { mutableStateOf(initialTask?.taskType ?: TaskType.ZALO_SEND) }
     var target by remember { mutableStateOf(initialTask?.targetNameOrPhone ?: "") }
     var message by remember { mutableStateOf(initialTask?.messageContent ?: "") }
     var repeatMode by remember { mutableStateOf(initialTask?.repeatMode ?: RepeatMode.ONCE) }
@@ -385,7 +400,7 @@ private fun ScheduleEditorDialog(
                             if (taskType == TaskType.SIM_CALL || taskType == TaskType.SMS_SEND)
                                 "Số điện thoại người nhận *"
                             else
-                                "Tên hiển thị hoặc SĐT trên Zalo/Messenger *"
+                                "Tên hiển thị / SĐT trên Zalo hoặc Messenger *"
                         )
                     },
                     singleLine = true,
@@ -402,7 +417,7 @@ private fun ScheduleEditorDialog(
                         onValueChange = { message = it },
                         label = {
                             val suffix = if (taskType == TaskType.SMS_SEND && message.isNotEmpty()) {
-                                " (${message.length} ký tự • $smsSegments tin SMS)"
+                                " (${message.length} ký tự • $smsSegments phần SMS)"
                             } else ""
                             Text("Nội dung tin nhắn *$suffix")
                         },
@@ -425,10 +440,10 @@ private fun ScheduleEditorDialog(
                 }
 
                 Text(
-                    text = "Thời điểm chạy: ${fmt.format(Date(scheduledMillis))}",
+                    text = "Giờ kích hoạt: ${fmt.format(Date(scheduledMillis))}",
                     fontSize = 12.sp,
                     fontWeight = FontWeight.SemiBold,
-                    color = MaterialTheme.colorScheme.primary
+                    color = AgentEmeraldSoft
                 )
 
                 FlowRow(
@@ -437,15 +452,11 @@ private fun ScheduleEditorDialog(
                 ) {
                     AssistChip(
                         onClick = { scheduledMillis = System.currentTimeMillis() + 25_000L },
-                        label = { Text("+25 giây (Test 15s)", fontSize = 11.sp) }
+                        label = { Text("+25s (Test đếm ngược)", fontSize = 11.sp) }
                     )
                     AssistChip(
                         onClick = { scheduledMillis = System.currentTimeMillis() + 60_000L },
                         label = { Text("+1 phút", fontSize = 11.sp) }
-                    )
-                    AssistChip(
-                        onClick = { scheduledMillis = System.currentTimeMillis() + 15 * 60_000L },
-                        label = { Text("+15 phút", fontSize = 11.sp) }
                     )
                     OutlinedButton(
                         onClick = {
@@ -476,7 +487,6 @@ private fun ScheduleEditorDialog(
                     }
                 }
 
-                Text("Lặp lại:", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     RepeatMode.entries.forEach { mode ->
                         FilterChip(
@@ -504,7 +514,7 @@ private fun ScheduleEditorDialog(
                         return@Button
                     }
                     if (taskType.requiresMessageContent && message.isBlank()) {
-                        validationError = "Nội dung tin nhắn là bắt buộc với nhóm gửi tin."
+                        validationError = "Nội dung tin nhắn là bắt buộc."
                         return@Button
                     }
                     onConfirm(

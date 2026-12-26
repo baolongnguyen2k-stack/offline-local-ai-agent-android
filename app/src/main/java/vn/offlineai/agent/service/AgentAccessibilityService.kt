@@ -18,9 +18,6 @@ import vn.offlineai.agent.data.TaskType
 import vn.offlineai.agent.security.SafetyGuard
 import java.util.concurrent.atomic.AtomicBoolean
 
-/**
- * Node giao diện rút gọn phục vụ thuật toán nén cây `AccessibilityNodeInfo` cho LLM.
- */
 data class CompressedUiNode(
     val role: String,
     val label: String,
@@ -34,9 +31,6 @@ data class CompressedUiNode(
     }
 }
 
-/**
- * Biểu diễn lệnh JSON từ AI để điều khiển ứng dụng khác qua AccessibilityService.
- */
 data class AgentActionCommand(
     val action: String,
     val packageName: String = "",
@@ -81,23 +75,22 @@ data class AgentActionCommand(
 }
 
 /**
- * AccessibilityService thực hiện thao tác tự động trên màn hình với các cơ chế bảo vệ:
- * 1. Ngắt tức thì nếu màn hình hiện tại hoặc package đích thuộc [SafetyGuard].
- * 2. Hàm nén/lọc `AccessibilityNodeInfo` loại bỏ các node rỗng vô nghĩa, chỉ giữ nút bấm, ô nhập và văn bản.
- * 3. Giới hạn **timeout tối đa 15 giây** (`MAX_WORKFLOW_TIMEOUT_MS`) và **số bước tối đa** (`MAX_WORKFLOW_STEPS = 8`)
- *    cho mỗi chuỗi thao tác để chống treo / lặp vô hạn.
- * 4. Hỗ trợ kịch bản tự động gửi tin nhắn / gọi điện trên Zalo & Messenger cho [vn.offlineai.agent.scheduler.ScheduledTaskManager].
+ * AccessibilityService v2.0 điều khiển ứng dụng khác an toàn & chính xác trên Samsung One UI / Android:
+ * - Phân biệt chuẩn cửa sổ ứng dụng chính (`rootInActiveWindow.packageName`) với các thanh overlay nền
+ *   như Samsung Pay Quick Handle (`com.samsung.android.spay`) để không bị ngắt nhầm khi đang mở Zalo/Messenger,
+ *   nhưng NGẮT TỨC THÌ ngay khi một ứng dụng trong [SafetyGuard] thực sự mở trên màn hình chính!
+ * - Nén cây `AccessibilityNodeInfo` (loại bỏ container rỗng).
+ * - Timeout tối đa 15 giây + giới hạn số bước chống treo/lặp vô hạn.
+ * - Chuỗi thao tác Zalo & Messenger thông minh: chờ phần tử xuất hiện (polling), tách biệt ô Tìm kiếm `EditText`
+ *   với dòng kết quả liên hệ bên dưới để chọn đúng người nhận và bấm Gửi/Gọi chính xác.
  */
 class AgentAccessibilityService : AccessibilityService() {
-
-    @Volatile
-    private var lastObservedForegroundPackage: String = ""
 
     override fun onServiceConnected() {
         super.onServiceConnected()
         activeInstance = this
         aborted.set(false)
-        AgentLogBus.info("Accessibility", "Đã kết nối AgentAccessibilityService.")
+        AgentLogBus.info("Accessibility", "Đã kết nối AgentAccessibilityService (Sẵn sàng điều khiển tự động).")
     }
 
     override fun onUnbind(intent: Intent?): Boolean {
@@ -116,29 +109,21 @@ class AgentAccessibilityService : AccessibilityService() {
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        val eventPkg = event?.packageName?.toString()?.trim().orEmpty()
-        if (eventPkg.isEmpty()) return
+        if (event?.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return
 
-        lastObservedForegroundPackage = eventPkg
-        if (eventPkg.equals(packageName, ignoreCase = true)) return
+        // Kiểm tra cửa sổ ứng dụng THỰC SỰ đang chiếm màn hình chính (tránh bị nhiễu bởi thanh vuốt nền spay của Samsung)
+        val activeWindowPkg = rootInActiveWindow?.packageName?.toString()?.trim().orEmpty()
+        if (activeWindowPkg.isEmpty() || activeWindowPkg.equals(packageName, ignoreCase = true)) return
 
-        // QUY TẮC TUYỆT ĐỐI: Ngắt ngay khi phát hiện ứng dụng thuộc SafetyGuard trên màn hình
-        if (SafetyGuard.isBlocked(eventPkg)) {
+        if (SafetyGuard.isBlocked(activeWindowPkg)) {
             aborted.set(true)
-            if (event?.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
-                AgentLogBus.security(
-                    "Accessibility",
-                    "PHÁT HIỆN APP BẢO VỆ '$eventPkg' -> Đã ngắt mọi chuỗi hành động và không đọc màn hình!"
-                )
-            }
+            AgentLogBus.security(
+                "Accessibility",
+                "CỬA SỔ BẢO VỆ '$activeWindowPkg' ĐANG MỞ -> Ngắt toàn bộ thao tác & khóa đọc màn hình!"
+            )
         }
     }
 
-    /**
-     * Nén và lọc cây `AccessibilityNodeInfo` hiện tại:
-     * - Loại bỏ toàn bộ container/layout rỗng không mang thông tin.
-     * - Chỉ giữ lại nút bấm (`BTN`), ô nhập liệu (`INPUT`), và văn bản hiển thị (`TXT`).
-     */
     fun dumpCompressedScreenSummary(maxNodes: Int = 45): String {
         val settings = AgentApp.instance.configRepository.settings.value
         if (settings.killSwitchActive) {
@@ -151,7 +136,7 @@ class AgentAccessibilityService : AccessibilityService() {
         if (!rootPkg.equals(packageName, ignoreCase = true) && SafetyGuard.isBlocked(rootPkg)) {
             AgentLogBus.security(
                 "Accessibility",
-                "Từ chối đọc/nén AccessibilityNodeInfo của ứng dụng bảo vệ '$rootPkg'!"
+                "Từ chối đọc AccessibilityNodeInfo của ứng dụng bảo vệ '$rootPkg'!"
             )
             return "[CHẶN BỞI SAFETYGUARD] Không được phép đọc giao diện '$rootPkg'."
         }
@@ -161,7 +146,7 @@ class AgentAccessibilityService : AccessibilityService() {
         compressNodeRecursive(root, collected, seenSignatures, maxNodes)
 
         return buildString {
-            appendLine("Package: $rootPkg (Đã nén còn ${collected.size} phần tử hữu ích)")
+            appendLine("Package: $rootPkg (${collected.size} phần tử hữu ích)")
             collected.forEach { appendLine(it.toPromptLine()) }
         }.trim()
     }
@@ -203,13 +188,11 @@ class AgentAccessibilityService : AccessibilityService() {
     private fun assertForegroundWindowSafe(allowOpenAppTransition: Boolean) {
         val settings = AgentApp.instance.configRepository.settings.value
         if (settings.killSwitchActive || aborted.get()) {
-            error("Đã dừng thao tác do Kill Switch hoặc tín hiệu ngắt bảo mật!")
+            error("Đã dừng thao tác do Kill Switch hoặc phát hiện ứng dụng bảo vệ!")
         }
 
         if (!allowOpenAppTransition) {
-            val fgPkg = rootInActiveWindow?.packageName?.toString()
-                ?.takeIf { it.isNotBlank() }
-                ?: lastObservedForegroundPackage
+            val fgPkg = rootInActiveWindow?.packageName?.toString()?.trim().orEmpty()
             if (fgPkg.isNotBlank() && !fgPkg.equals(packageName, ignoreCase = true)) {
                 if (!SafetyGuard.checkAndLogAccess(fgPkg, settings.killSwitchActive, "Accessibility")) {
                     error("SafetyGuard ngắt thao tác vì màn hình hiện tại thuộc '$fgPkg'.")
@@ -230,7 +213,7 @@ class AgentAccessibilityService : AccessibilityService() {
         assertForegroundWindowSafe(allowOpenAppTransition = cmd.action == "OPEN_APP")
 
         if (settings.dryRun) {
-            val dryRunMsg = "[DRY-RUN] Sẽ thực thi: ${describeCommand(cmd)}"
+            val dryRunMsg = "[DRY-RUN] Sẽ thực thi: ${describeCommand(cmd)} (Tắt DRY_RUN để thao tác thật)"
             AgentLogBus.dryRun("Accessibility", dryRunMsg)
             return@runCatching dryRunMsg
         }
@@ -283,21 +266,30 @@ class AgentAccessibilityService : AccessibilityService() {
                 contentDescQuery = cmd.contentDesc,
                 requireEditable = false
             )
-            if (targetNode != null) {
-                val clickableNode = findClickableParentOrSelf(targetNode)
-                if (clickableNode != null && clickableNode.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
-                    return "Đã CLICK '${cmd.text.ifBlank { cmd.viewId.ifBlank { cmd.contentDesc } }}'."
-                }
-                val bounds = Rect()
-                targetNode.getBoundsInScreen(bounds)
-                return dispatchTapGesture(bounds.exactCenterX(), bounds.exactCenterY())
+            if (targetNode != null && clickNodeOrTapCenter(targetNode)) {
+                return "Đã CLICK '${cmd.text.ifBlank { cmd.viewId.ifBlank { cmd.contentDesc } }}'."
             }
         }
 
         if (cmd.x >= 0f && cmd.y >= 0f) {
             return dispatchTapGesture(cmd.x, cmd.y)
         }
-        error("Không tìm thấy phần tử phù hợp để CLICK (${cmd.text.ifBlank { cmd.contentDesc.ifBlank { cmd.viewId } }}).")
+        error("Không tìm thấy phần tử phù hợp để CLICK.")
+    }
+
+    private fun clickNodeOrTapCenter(node: AccessibilityNodeInfo): Boolean {
+        val clickableNode = findClickableParentOrSelf(node)
+        if (clickableNode != null && clickableNode.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+            return true
+        }
+        val bounds = Rect()
+        node.getBoundsInScreen(bounds)
+        if (bounds.width() > 0 && bounds.height() > 0) {
+            return runCatching {
+                dispatchTapGesture(bounds.exactCenterX(), bounds.exactCenterY())
+            }.isSuccess
+        }
+        return false
     }
 
     private fun performSetText(cmd: AgentActionCommand): String {
@@ -311,16 +303,21 @@ class AgentAccessibilityService : AccessibilityService() {
         ) ?: findFirstEditableNode(root)
             ?: error("Không tìm thấy ô EditText trên màn hình.")
 
+        setTextIntoNode(editableNode, cmd.text)
+        return "Đã điền văn bản (${cmd.text.length} ký tự)."
+    }
+
+    private fun setTextIntoNode(editableNode: AccessibilityNodeInfo, value: String) {
         editableNode.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+        editableNode.performAction(AccessibilityNodeInfo.ACTION_CLICK)
         val args = Bundle().apply {
             putCharSequence(
                 AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE,
-                cmd.text
+                value
             )
         }
         val ok = editableNode.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
         if (!ok) error("Ô nhập liệu từ chối ACTION_SET_TEXT.")
-        return "Đã điền văn bản (${cmd.text.length} ký tự)."
     }
 
     private fun performSwipe(
@@ -372,26 +369,32 @@ class AgentAccessibilityService : AccessibilityService() {
         return "Đã chạm tọa độ (${x.toInt()}, ${y.toInt()})."
     }
 
-    private fun clickFirstAvailableLabel(labels: List<String>): Boolean {
-        val root = rootInActiveWindow ?: return false
-        for (label in labels) {
-            val match = findMatchingNode(
-                root = root,
-                viewId = "",
-                textQuery = label,
-                contentDescQuery = label,
-                requireEditable = false
-            )
-            if (match != null) {
-                val clickable = findClickableParentOrSelf(match)
-                if (clickable != null && clickable.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
-                    return true
-                }
-                val b = Rect()
-                match.getBoundsInScreen(b)
-                runCatching { dispatchTapGesture(b.exactCenterX(), b.exactCenterY()) }
-                    .onSuccess { return true }
+    /**
+     * Chờ phần tử giao diện xuất hiện tối đa [maxWaitMs] (kiểm tra mỗi 280ms) để thích ứng tốc độ mở app thực tế.
+     */
+    private suspend fun waitForNode(
+        maxWaitMs: Long = 3200L,
+        predicate: (AccessibilityNodeInfo) -> Boolean
+    ): AccessibilityNodeInfo? {
+        val deadline = System.currentTimeMillis() + maxWaitMs
+        while (System.currentTimeMillis() < deadline) {
+            assertForegroundWindowSafe(allowOpenAppTransition = false)
+            val root = rootInActiveWindow
+            if (root != null) {
+                val found = searchNodeTree(root, predicate)
+                if (found != null) return found
             }
+            delay(280L)
+        }
+        return null
+    }
+
+    private suspend fun waitForTargetPackageWindow(targetPkg: String, maxWaitMs: Long = 3500L): Boolean {
+        val deadline = System.currentTimeMillis() + maxWaitMs
+        while (System.currentTimeMillis() < deadline) {
+            val currentPkg = rootInActiveWindow?.packageName?.toString().orEmpty()
+            if (currentPkg.equals(targetPkg, ignoreCase = true)) return true
+            delay(250L)
         }
         return false
     }
@@ -447,7 +450,7 @@ class AgentAccessibilityService : AccessibilityService() {
         node: AccessibilityNodeInfo?,
         predicate: (AccessibilityNodeInfo) -> Boolean
     ): AccessibilityNodeInfo? {
-        if (node == null) return null
+        if (node == null || !node.isVisibleToUser) return null
         if (predicate(node)) return node
         for (i in 0 until node.childCount) {
             val found = searchNodeTree(node.getChild(i), predicate)
@@ -457,10 +460,7 @@ class AgentAccessibilityService : AccessibilityService() {
     }
 
     companion object {
-        /** Giới hạn thời gian tối đa 15 giây cho mỗi chuỗi thao tác tự động để chống treo/ANR. */
         const val MAX_WORKFLOW_TIMEOUT_MS = 15_000L
-
-        /** Số bước tối đa cho mỗi chuỗi thao tác để tránh vòng lặp vô hạn. */
         const val MAX_WORKFLOW_STEPS = 8
 
         @Volatile
@@ -479,10 +479,6 @@ class AgentAccessibilityService : AccessibilityService() {
             )
         }
 
-        /**
-         * Hàm thuần túy nén/lọc một node giao diện:
-         * Loại bỏ hoàn toàn các node rỗng vô nghĩa (không chữ, không mô tả, không bấm/nhập được).
-         */
         fun filterMeaningfulNode(
             text: String,
             contentDesc: String,
@@ -503,7 +499,6 @@ class AgentAccessibilityService : AccessibilityService() {
                 else -> ""
             }
 
-            // Loại bỏ node rỗng vô nghĩa
             if (label.isBlank()) return null
 
             val role = when {
@@ -521,9 +516,6 @@ class AgentAccessibilityService : AccessibilityService() {
             )
         }
 
-        /**
-         * Thực thi một lệnh JSON đơn lẻ với chốt chặn SafetyGuard, DRY_RUN và timeout.
-         */
         suspend fun executeCommandJson(rawJson: String): Result<String> {
             val cmd = AgentActionCommand.fromJson(rawJson).getOrElse { err ->
                 AgentLogBus.error("Accessibility", "Lệnh JSON không hợp lệ: ${err.message}")
@@ -532,11 +524,6 @@ class AgentAccessibilityService : AccessibilityService() {
             return executeWorkflowWithLimits(listOf(cmd))
         }
 
-        /**
-         * Thực thi một chuỗi bước thao tác với giới hạn cứng:
-         * - Tối đa [MAX_WORKFLOW_STEPS] bước.
-         * - Timeout tối đa [MAX_WORKFLOW_TIMEOUT_MS] (15 giây).
-         */
         suspend fun executeWorkflowWithLimits(
             commands: List<AgentActionCommand>,
             stepDelayMs: Long = 600L
@@ -552,14 +539,7 @@ class AgentAccessibilityService : AccessibilityService() {
 
             aborted.set(false)
             val boundedSteps = commands.take(MAX_WORKFLOW_STEPS)
-            if (commands.size > MAX_WORKFLOW_STEPS) {
-                AgentLogBus.security(
-                    "Accessibility",
-                    "Chuỗi lệnh vượt quá $MAX_WORKFLOW_STEPS bước -> đã cắt gọn để chống lặp vô hạn."
-                )
-            }
 
-            // Kiểm tra trước toàn bộ package đích trong chuỗi lệnh
             for (cmd in boundedSteps) {
                 if (cmd.packageName.isNotBlank() && SafetyGuard.isBlocked(cmd.packageName)) {
                     val msg = "CHẶN BỞI SAFETYGUARD: Cấm thao tác '${cmd.action}' lên '${cmd.packageName}'!"
@@ -603,9 +583,12 @@ class AgentAccessibilityService : AccessibilityService() {
         }
 
         /**
-         * Tự động hóa gửi tin nhắn hoặc gọi điện trên Zalo / Messenger cho [vn.offlineai.agent.scheduler.ScheduledTaskManager]:
-         * Mở app -> Bấm Tìm kiếm -> Nhập tên/SĐT -> Chọn kết quả đầu tiên -> Bấm Gọi hoặc Điền tin nhắn & bấm Gửi ("Gửi"/"Send").
-         * Chạy nghiêm ngặt trong giới hạn timeout 15 giây và tối đa 6 bước.
+         * Tự động hóa gửi tin nhắn hoặc gọi điện trên Zalo & Messenger thực tế (timeout 15 giây):
+         * 1. Mở app đích (`com.zing.zalo` / `com.facebook.orca`) và chờ cửa sổ chính sẵn sàng.
+         * 2. Bấm thanh Tìm kiếm (nhận diện cả text/desc tiếng Việt/Anh lẫn viewId `search`).
+         * 3. Điền `targetNameOrPhone` vào ô tìm kiếm `EditText`.
+         * 4. Chọn dòng kết quả đầu tiên khớp tên/SĐT (LOẠI TRỪ `isEditable` để không bấm nhầm lại ô tìm kiếm!).
+         * 5. Bấm nút Gọi hoặc điền nội dung vào ô chat `EditText` rồi bấm nút Gửi ("Gửi"/"Send"/id `send`).
          */
         suspend fun executeMessagingAppTask(
             taskType: TaskType,
@@ -626,81 +609,97 @@ class AgentAccessibilityService : AccessibilityService() {
                 } else {
                     "điền \"$messageContent\" vào ô EditText và bấm nút Gửi/Send"
                 }
-                val msg = "[DRY-RUN] Lịch hẹn ${taskType.labelVi}: Sẽ mở '$targetPkg' -> Tìm kiếm '$targetNameOrPhone' -> Chọn kết quả đầu tiên -> $actionDesc."
+                val msg = "[DRY-RUN] Lịch hẹn ${taskType.labelVi}: Sẽ mở '$targetPkg' -> Tìm kiếm '$targetNameOrPhone' -> Chọn kết quả đầu tiên -> $actionDesc. (Hãy gạt TẮT DRY_RUN để Agent mở app làm thật!)"
                 AgentLogBus.dryRun("SchedAccessibility", msg)
                 return Result.success(msg)
             }
 
             val service = activeInstance
-                ?: return Result.failure(IllegalStateException("Chưa cấp quyền AccessibilityService để điều khiển ${taskType.labelVi}."))
+                ?: return Result.failure(IllegalStateException("Chưa bật quyền AccessibilityService để điều khiển ${taskType.labelVi}."))
 
+            // Xóa cờ ngắt cũ trước khi bắt đầu phiên thao tác mới
             aborted.set(false)
 
             return try {
                 withTimeout(MAX_WORKFLOW_TIMEOUT_MS) {
-                    // Bước 1/6: Mở ứng dụng Zalo hoặc Messenger
-                    service.assertForegroundWindowSafe(allowOpenAppTransition = true)
+                    // Bước 1: Mở ứng dụng Zalo / Messenger và chờ cửa sổ tải lên
+                    AgentLogBus.info("SchedAccessibility", "Bước 1: Đang mở ${taskType.labelVi} ($targetPkg)...")
                     service.performOpenApp(targetPkg)
-                    delay(1800L)
+                    service.waitForTargetPackageWindow(targetPkg, maxWaitMs = 3500L)
+                    delay(500L)
 
-                    // Bước 2/6: Bấm vào thanh Tìm kiếm
-                    service.assertForegroundWindowSafe(allowOpenAppTransition = false)
-                    service.clickFirstAvailableLabel(
-                        listOf("Tìm kiếm", "Tìm", "Search", "Tìm bạn bè, tin nhắn")
-                    )
-                    delay(900L)
+                    // Bước 2: Tìm và bấm vào ô/nút Tìm kiếm trên Zalo hoặc Messenger
+                    val searchTrigger = service.waitForNode(maxWaitMs = 3000L) { node ->
+                        val t = node.text?.toString().orEmpty()
+                        val d = node.contentDescription?.toString().orEmpty()
+                        val id = node.viewIdResourceName?.substringAfterLast('/').orEmpty().lowercase()
+                        t.contains("Tìm kiếm", true) || t.equals("Tìm", true) || t.contains("Search", true) ||
+                            d.contains("Tìm kiếm", true) || d.contains("Search", true) ||
+                            id.contains("search")
+                    } ?: error("Không tìm thấy thanh Tìm kiếm trong ${taskType.labelVi}.")
 
-                    // Bước 3/6: Nhập tên hoặc số điện thoại người nhận
-                    service.assertForegroundWindowSafe(allowOpenAppTransition = false)
-                    service.performSetText(
-                        AgentActionCommand(
-                            action = "SET_TEXT",
-                            text = targetNameOrPhone,
-                            targetText = "Tìm"
-                        )
-                    )
-                    delay(1300L)
-
-                    // Bước 4/6: Chọn kết quả liên hệ đầu tiên khớp tên/SĐT
-                    service.assertForegroundWindowSafe(allowOpenAppTransition = false)
-                    val clickedContact = service.clickFirstAvailableLabel(listOf(targetNameOrPhone))
-                    if (!clickedContact) {
-                        error("Không tìm thấy liên hệ '$targetNameOrPhone' trong kết quả tìm kiếm.")
+                    if (!searchTrigger.isEditable) {
+                        service.clickNodeOrTapCenter(searchTrigger)
+                        delay(650L)
                     }
+
+                    // Bước 3: Điền tên/SĐT liên hệ vào ô EditText tìm kiếm
+                    val searchInput = service.waitForNode(maxWaitMs = 2500L) { it.isEditable }
+                        ?: error("Không tìm thấy ô nhập Tìm kiếm.")
+                    service.setTextIntoNode(searchInput, targetNameOrPhone)
+                    delay(1200L)
+
+                    // Bước 4: Chọn kết quả đầu tiên khớp tên/SĐT (QUAN TRỌNG: !node.isEditable để không bấm lại ô search!)
+                    val contactResult = service.waitForNode(maxWaitMs = 3000L) { node ->
+                        if (node.isEditable) return@waitForNode false
+                        val t = node.text?.toString()?.trim().orEmpty()
+                        val d = node.contentDescription?.toString()?.trim().orEmpty()
+                        t.contains(targetNameOrPhone, ignoreCase = true) ||
+                            d.contains(targetNameOrPhone, ignoreCase = true)
+                    } ?: error("Không tìm thấy kết quả liên hệ '$targetNameOrPhone'.")
+
+                    service.clickNodeOrTapCenter(contactResult)
                     delay(1100L)
 
                     if (taskType.isCall) {
-                        // Bước 5/6: Bấm nút Gọi điện trên Zalo / Messenger
-                        service.assertForegroundWindowSafe(allowOpenAppTransition = false)
-                        val clickedCall = service.clickFirstAvailableLabel(
-                            listOf("Gọi thoại", "Cuộc gọi thoại", "Gọi", "Audio call", "Voice call", "Call")
-                        )
-                        if (!clickedCall) {
-                            error("Không tìm thấy nút Gọi thoại trong màn hình trò chuyện.")
-                        }
+                        // Bước 5: Tìm và bấm nút Gọi điện
+                        val callBtn = service.waitForNode(maxWaitMs = 2800L) { node ->
+                            val t = node.text?.toString().orEmpty()
+                            val d = node.contentDescription?.toString().orEmpty()
+                            val id = node.viewIdResourceName?.substringAfterLast('/').orEmpty().lowercase()
+                            d.contains("Gọi thoại", true) || d.contains("Cuộc gọi thoại", true) ||
+                                d.equals("Gọi", true) || d.contains("Audio call", true) ||
+                                d.contains("Voice call", true) || t.equals("Gọi", true) ||
+                                (id.contains("call") && !id.contains("video"))
+                        } ?: error("Không tìm thấy nút Gọi thoại trong cuộc trò chuyện.")
+
+                        service.clickNodeOrTapCenter(callBtn)
                         val okMsg = "Đã thực hiện ${taskType.labelVi} tới '$targetNameOrPhone'."
                         AgentLogBus.action("SchedAccessibility", okMsg)
                         Result.success(okMsg)
                     } else {
-                        // Bước 5/6: Điền nội dung tin nhắn vào ô EditText
-                        service.assertForegroundWindowSafe(allowOpenAppTransition = false)
-                        service.performSetText(
-                            AgentActionCommand(
-                                action = "SET_TEXT",
-                                text = messageContent,
-                                targetText = "Tin nhắn"
-                            )
-                        )
-                        delay(600L)
+                        // Bước 5: Điền tin nhắn vào ô chat EditText
+                        val chatInput = service.waitForNode(maxWaitMs = 2800L) { node ->
+                            val id = node.viewIdResourceName?.substringAfterLast('/').orEmpty().lowercase()
+                            node.isEditable && !id.contains("search")
+                        } ?: service.waitForNode(maxWaitMs = 1000L) { it.isEditable }
+                            ?: error("Không tìm thấy ô nhập tin nhắn trong cuộc trò chuyện.")
 
-                        // Bước 6/6: Bấm nút Gửi ("Gửi" / "Send")
-                        service.assertForegroundWindowSafe(allowOpenAppTransition = false)
-                        val sent = service.clickFirstAvailableLabel(
-                            listOf("Gửi", "Send", "Gửi tin nhắn")
-                        )
-                        if (!sent) {
-                            error("Đã điền tin nhắn nhưng không tìm thấy nút 'Gửi'/'Send'.")
-                        }
+                        service.setTextIntoNode(chatInput, messageContent)
+                        delay(550L)
+
+                        // Bước 6: Bấm nút Gửi ("Gửi" / "Send" / viewId chứa "send")
+                        val sendBtn = service.waitForNode(maxWaitMs = 2500L) { node ->
+                            if (node.isEditable) return@waitForNode false
+                            val t = node.text?.toString()?.trim().orEmpty()
+                            val d = node.contentDescription?.toString()?.trim().orEmpty()
+                            val id = node.viewIdResourceName?.substringAfterLast('/').orEmpty().lowercase()
+                            t.equals("Gửi", true) || t.equals("Send", true) ||
+                                d.contains("Gửi", true) || d.contains("Send", true) ||
+                                id.contains("btn_chat_send") || id.endsWith("_send") || id == "send"
+                        } ?: error("Đã điền tin nhắn nhưng không tìm thấy nút 'Gửi'/'Send'.")
+
+                        service.clickNodeOrTapCenter(sendBtn)
                         val okMsg = "Đã gửi tin nhắn ${taskType.labelVi} tới '$targetNameOrPhone'."
                         AgentLogBus.action("SchedAccessibility", okMsg)
                         Result.success(okMsg)

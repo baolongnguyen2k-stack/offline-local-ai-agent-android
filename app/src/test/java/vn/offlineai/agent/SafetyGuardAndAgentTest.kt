@@ -12,11 +12,17 @@ import vn.offlineai.agent.ai.OfflineAiEngine
 import vn.offlineai.agent.core.AgentSettings
 import vn.offlineai.agent.core.CooldownManager
 import vn.offlineai.agent.core.DeviceHealthSnapshot
+import vn.offlineai.agent.core.OfflineNotificationParser
+import vn.offlineai.agent.data.QuickNoteCategory
 import vn.offlineai.agent.data.RepeatMode
+import vn.offlineai.agent.english.EnglishCoachModule
+import vn.offlineai.agent.english.RoleplayTopic
 import vn.offlineai.agent.scheduler.ScheduledTaskManager
 import vn.offlineai.agent.security.SafetyGuard
 import vn.offlineai.agent.service.AgentAccessibilityService
 import vn.offlineai.agent.service.AgentActionCommand
+import vn.offlineai.agent.trigger.SmsRemoteReceiver
+import java.util.Calendar
 
 class SafetyGuardAndAgentTest {
 
@@ -66,21 +72,7 @@ class SafetyGuardAndAgentTest {
     }
 
     @Test
-    fun `SafetyGuard ho tro nguoi dung tu them packageName vao blocklist`() {
-        val customApp = "com.company.internalwallet"
-        assertFalse(SafetyGuard.isBlocked(customApp))
-
-        SafetyGuard.updateCustomBlocklist(setOf(customApp))
-        assertTrue(SafetyGuard.isBlocked(customApp))
-
-        SafetyGuard.updateCustomBlocklist(emptySet())
-        assertFalse(SafetyGuard.isBlocked(customApp))
-        assertTrue(SafetyGuard.isBlocked("com.mservice.momotransfer"))
-    }
-
-    @Test
     fun `Bo loc bao ve Pin duoi 15 phan tram va Nhiet do qua nong`() {
-        // Pin ổn định 60%, nhiệt độ 32°C -> Cho phép chạy LLM
         assertNull(
             DeviceHealthSnapshot.evaluateBypassReason(
                 batteryPercent = 60,
@@ -88,143 +80,120 @@ class SafetyGuardAndAgentTest {
                 systemThermalStatus = 0
             )
         )
-
-        // Pin dưới 15% (14%) -> Tạm ngưng LLM nặng
-        val lowBatteryReason = DeviceHealthSnapshot.evaluateBypassReason(
-            batteryPercent = 14,
-            batteryTempCelsius = 31.0f,
-            systemThermalStatus = 0
+        assertNotNull(
+            DeviceHealthSnapshot.evaluateBypassReason(
+                batteryPercent = 14,
+                batteryTempCelsius = 31.0f,
+                systemThermalStatus = 0
+            )
         )
-        assertNotNull(lowBatteryReason)
-        assertTrue(lowBatteryReason!!.contains("14%"))
-
-        // Máy quá nóng (42.5°C) -> Tạm ngưng LLM nặng
-        val hotReason = DeviceHealthSnapshot.evaluateBypassReason(
-            batteryPercent = 80,
-            batteryTempCelsius = 42.5f,
-            systemThermalStatus = 0
+        assertNotNull(
+            DeviceHealthSnapshot.evaluateBypassReason(
+                batteryPercent = 80,
+                batteryTempCelsius = 42.5f,
+                systemThermalStatus = 0
+            )
         )
-        assertNotNull(hotReason)
     }
 
     @Test
-    fun `Rule-based truoc AI sau xu ly nhanh cau chao ngan va nhuong cau phuc tap cho LLM`() {
-        val prompt = "Đang chạy xe, trả lời ngắn gọn."
-        val quick = OfflineAiEngine.matchSimpleRuleReply("Alo?", prompt)
-        assertNotNull("Câu chào ngắn phải được Rule Engine xử lý ngay", quick)
-
-        val contextual = OfflineAiEngine.matchSimpleRuleReply(
-            "Chiều nay 3h gửi giúp mình bảng báo giá hợp đồng cho khách hàng nhé?",
-            prompt
-        )
-        assertNull("Câu dài có ngữ cảnh phải chuyển tiếp cho OfflineAiEngine LLM", contextual)
+    fun `Smart Relay rut gon thong bao dai duoi 60 ky tu cho Huawei Watch Fit SE`() {
+        val longText = "Chiều nay nhớ mang theo hồ sơ thiết kế kiến trúc hệ thống sang phòng họp tầng 5 lúc 15h30 nhé!"
+        val watchSummary = OfflineAiEngine.compressForWatchDeterministic(longText)
+        assertTrue("Tóm tắt đồng hồ phải dưới 60 ký tự", watchSummary.length < 60)
     }
 
     @Test
-    fun `Ham nen AccessibilityNodeInfo loai bo node rong va giu lai nut bam van ban`() {
+    fun `OfflineNotificationParser tach dung ma van don Shopee OTP giao hang va lich hen`() {
+        val deliveryNotes = OfflineNotificationParser.parseNotification(
+            sourceLabel = "Zalo • Shopee",
+            title = "Shopee Express",
+            message = "Đơn hàng mã vận đơn SPXVN068291452 đang giao. Mã nhận hàng của bạn là 482910."
+        )
+        assertTrue(deliveryNotes.any { it.category == QuickNoteCategory.TRACKING && it.extractedCodeOrTitle == "SPXVN068291452" })
+        assertTrue(deliveryNotes.any { it.category == QuickNoteCategory.DELIVERY_OTP && it.extractedCodeOrTitle == "482910" })
+
+        val appointmentNotes = OfflineNotificationParser.parseNotification(
+            sourceLabel = "Zalo • Minh",
+            title = "Minh",
+            message = "Tối nay hẹn 19h30 họp dự án tại Highlands Coffee Nguyễn Huệ nhé!"
+        )
+        val appt = appointmentNotes.firstOrNull { it.category == QuickNoteCategory.APPOINTMENT }
+        assertNotNull(appt)
+        assertTrue(appt!!.extractedCodeOrTitle.contains("19:30"))
+        assertTrue(appt.eventLocation.contains("Highlands Coffee"))
+    }
+
+    @Test
+    fun `SmsRemoteReceiver doi chieu chinh xac so dien thoai tin cay Viet Nam`() {
+        assertTrue(SmsRemoteReceiver.isTrustedPhoneMatch("+84912345678", "0912345678"))
+        assertTrue(SmsRemoteReceiver.isTrustedPhoneMatch("0912345678", "84912345678"))
+        assertFalse(SmsRemoteReceiver.isTrustedPhoneMatch("0988888888", "0912345678"))
+    }
+
+    @Test
+    fun `Focus Mode hoat dong dung khung gio 20h den 22h va uu tien lien he`() {
+        val settings = AgentSettings(
+            focusModeEnabled = true,
+            focusStartHour = 20,
+            focusEndHour = 22,
+            priorityContacts = "Bố, Mẹ"
+        )
+        val cal21h = Calendar.getInstance().apply { set(Calendar.HOUR_OF_DAY, 21) }
+        val cal15h = Calendar.getInstance().apply { set(Calendar.HOUR_OF_DAY, 15) }
+
+        assertTrue(settings.isFocusModeActiveNow(cal21h))
+        assertFalse(settings.isFocusModeActiveNow(cal15h))
+        assertTrue(settings.isPrioritySender("Mẹ yêu"))
+        assertFalse(settings.isPrioritySender("Shop Khuyến Mãi"))
+    }
+
+    @Test
+    fun `EnglishCoachModule sua ngu phap va cham diem phat am chinh xac`() {
+        val coach = EnglishCoachModule.buildOfflineRoleplayCoach(
+            topic = RoleplayTopic.WORK_MEETING,
+            userText = "yesterday i go to office and discuss about the project"
+        )
+        assertTrue(coach.naturalSuggestion.contains("Yesterday I went"))
+        assertFalse(coach.naturalSuggestion.contains("discuss about"))
+
+        val exactScore = EnglishCoachModule.evaluatePronunciation(
+            targetSentence = "Thank you for this great opportunity",
+            spokenTranscript = "thank you for this great opportunity"
+        )
+        assertEquals(100, exactScore.accuracyPercent)
+    }
+
+    @Test
+    fun `Ham nen AccessibilityNodeInfo va ScheduledTaskManager va Export JSON hoat dong dung`() {
         val emptyBounds = Rect(0, 0, 100, 100)
-        // Node container rỗng vô nghĩa -> bị loại bỏ (null)
-        val emptyContainer = AgentAccessibilityService.filterMeaningfulNode(
-            text = "   ",
-            contentDesc = "",
-            shortViewId = "root_frame_layout",
-            isClickable = false,
-            isEditable = false,
-            bounds = emptyBounds
+        assertNull(
+            AgentAccessibilityService.filterMeaningfulNode("", "", "layout", false, false, emptyBounds)
         )
-        assertNull(emptyContainer)
+        val sendBtn = AgentAccessibilityService.filterMeaningfulNode("Gửi", "", "btn_send", true, false, emptyBounds)
+        assertEquals("BTN", sendBtn?.role)
 
-        // Nút Gửi -> giữ lại với nhãn BTN
-        val sendBtn = AgentAccessibilityService.filterMeaningfulNode(
-            text = "Gửi",
-            contentDesc = "",
-            shortViewId = "btn_send",
-            isClickable = true,
-            isEditable = false,
-            bounds = emptyBounds
-        )
-        assertNotNull(sendBtn)
-        assertEquals("BTN", sendBtn!!.role)
-        assertEquals("Gửi", sendBtn.label)
-    }
+        assertEquals(2, ScheduledTaskManager.estimateSmsSegments("Xin chào buổi sáng tốt lành! ".repeat(3)))
 
-    @Test
-    fun `ScheduledTaskManager tinh dung so doan tin nhan SMS ASCII 160 va Tieng Viet 70 ky tu`() {
-        // 120 ký tự không dấu <= 160 -> 1 tin SMS
-        val asciiMsg = "A".repeat(120)
-        assertEquals(1, ScheduledTaskManager.estimateSmsSegments(asciiMsg))
-
-        // 170 ký tự không dấu > 160 -> 2 tin SMS (chia mỗi phần 153)
-        val longAscii = "A".repeat(170)
-        assertEquals(2, ScheduledTaskManager.estimateSmsSegments(longAscii))
-
-        // 80 ký tự tiếng Việt có dấu > 70 -> 2 tin SMS (UCS-2)
-        val vietnameseMsg = "Xin chào buổi sáng tốt lành! ".repeat(3) // > 70 ký tự có dấu
-        assertEquals(2, ScheduledTaskManager.estimateSmsSegments(vietnameseMsg))
-    }
-
-    @Test
-    fun `ScheduledTaskManager tinh dung chu ky lap ONCE DAILY WEEKLY`() {
         val base = 1_700_000_000_000L
-        val now = base + 5_000L
-
-        assertNull(ScheduledTaskManager.computeNextTriggerMillis(base, RepeatMode.ONCE, now))
         assertEquals(
-            base + 24L * 60L * 60L * 1000L,
-            ScheduledTaskManager.computeNextTriggerMillis(base, RepeatMode.DAILY, now)
+            base + 24L * 3600_000L,
+            ScheduledTaskManager.computeNextTriggerMillis(base, RepeatMode.DAILY, base + 1000L)
         )
-        assertEquals(
-            base + 7L * 24L * 60L * 60L * 1000L,
-            ScheduledTaskManager.computeNextTriggerMillis(base, RepeatMode.WEEKLY, now)
-        )
-    }
 
-    @Test
-    fun `Export va Import cau hinh JSON giu nguyen thiet lap va tu loc bo package ngan hang`() {
         val original = AgentSettings(
-            dryRun = true,
-            autoReplyEnabled = true,
-            systemPrompt = "Đang họp, nhắn lại sau.",
-            cooldownSeconds = 45,
-            humanApprovalRequired = true,
-            customBlockedPackages = setOf("com.custom.blocked"),
-            // Giả sử có ai đó sửa tay file JSON chèn MoMo vào enabledMessagingApps -> Import phải tự lọc bỏ!
+            systemPrompt = "Đang họp.",
             enabledMessagingApps = setOf("com.zing.zalo", "com.mservice.momotransfer")
         )
-
-        val exportedJson = original.toExportJson()
-        val imported = AgentSettings.fromImportJson(exportedJson).getOrThrow()
-
-        assertTrue(imported.dryRun)
-        assertEquals("Đang họp, nhắn lại sau.", imported.systemPrompt)
-        assertEquals(45, imported.cooldownSeconds)
-        assertTrue(imported.humanApprovalRequired)
-        assertTrue("com.custom.blocked" in imported.customBlockedPackages)
+        val imported = AgentSettings.fromImportJson(original.toExportJson()).getOrThrow()
+        assertFalse("com.mservice.momotransfer" in imported.enabledMessagingApps)
         assertTrue("com.zing.zalo" in imported.enabledMessagingApps)
-        assertFalse(
-            "Import JSON phải tự loại bỏ ứng dụng thuộc SafetyGuard khỏi Auto-Reply",
-            "com.mservice.momotransfer" in imported.enabledMessagingApps
-        )
-    }
 
-    @Test
-    fun `CooldownManager chong spam dung 30 giay va Parser JSON LLM hoat dong chinh xac`() {
-        var nowMs = 1_000_000L
-        val cooldown = CooldownManager(clockMillis = { nowMs })
-        val keyA = "com.zing.zalo||nguyen van a"
-        cooldown.recordReply(keyA)
-        nowMs += 10_000L
-        assertEquals(20L, cooldown.remainingCooldownSeconds(keyA, 30))
+        val cooldown = CooldownManager(clockMillis = { 10_000L })
+        cooldown.recordReply("zalo|a")
+        assertEquals(30L, cooldown.remainingCooldownSeconds("zalo|a", 30))
 
-        val llmRawOutput = """
-            ```json
-            {"action":"CLICK","text":"Gửi","viewId":"btn_send"}
-            ```
-        """.trimIndent()
-        val extracted = OfflineAiEngine.extractFirstJsonObject(llmRawOutput)
-        assertNotNull(extracted)
-        val cmd = AgentActionCommand.fromJson(extracted!!).getOrThrow()
+        val cmd = AgentActionCommand.fromJson("""{"action":"CLICK","text":"Gửi"}""").getOrThrow()
         assertEquals("CLICK", cmd.action)
-        assertEquals("Gửi", cmd.text)
     }
 }

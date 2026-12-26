@@ -11,15 +11,18 @@ import vn.offlineai.agent.core.AgentConfigRepository
 import vn.offlineai.agent.core.AgentLogBus
 import vn.offlineai.agent.core.CooldownManager
 import vn.offlineai.agent.data.AgentDatabase
+import vn.offlineai.agent.english.EnglishCoachModule
 import vn.offlineai.agent.scheduler.ScheduledTaskManager
 import vn.offlineai.agent.security.SafetyGuard
 import vn.offlineai.agent.service.AgentAccessibilityService
 import vn.offlineai.agent.service.AgentMonitorService
+import vn.offlineai.agent.service.FloatingBubbleService
 import vn.offlineai.agent.service.NotificationReplyService
+import vn.offlineai.agent.trigger.WifiHomeMonitor
 import java.io.File
 
 /**
- * Application quản lý vòng đời các thành phần dùng chung của Offline AI Agent.
+ * Application quản lý vòng đời các mô-đun dùng chung của Offline Local AI Agent v2.0.
  */
 class AgentApp : Application() {
 
@@ -37,6 +40,12 @@ class AgentApp : Application() {
     lateinit var scheduledTaskManager: ScheduledTaskManager
         private set
 
+    lateinit var englishCoachModule: EnglishCoachModule
+        private set
+
+    lateinit var wifiHomeMonitor: WifiHomeMonitor
+        private set
+
     val cooldownManager = CooldownManager()
 
     override fun onCreate() {
@@ -47,10 +56,16 @@ class AgentApp : Application() {
         configRepository = AgentConfigRepository(this)
         aiEngine = OfflineAiEngine(this)
         scheduledTaskManager = ScheduledTaskManager(this, database.scheduledTaskDao())
+        englishCoachModule = EnglishCoachModule(
+            context = this,
+            vocabDao = database.vocabCardDao(),
+            aiEngine = aiEngine,
+            configRepository = configRepository
+        )
+        wifiHomeMonitor = WifiHomeMonitor(this)
 
         val initialSettings = configRepository.settings.value
 
-        // Gắn kết bộ lưu log SQLite và tự dọn dẹp log cũ quá 7 ngày nếu được bật
         AgentLogBus.attachDatabase(
             dao = database.persistedLogDao(),
             autoClean7Days = initialSettings.autoCleanLogs7Days
@@ -58,7 +73,10 @@ class AgentApp : Application() {
         if (initialSettings.autoCleanLogs7Days) {
             appScope.launch(Dispatchers.IO) {
                 val cutoff = System.currentTimeMillis() - AgentLogBus.SEVEN_DAYS_MS
-                runCatching { database.scheduledTaskDao().deleteHistoryOlderThan(cutoff) }
+                runCatching {
+                    database.scheduledTaskDao().deleteHistoryOlderThan(cutoff)
+                    database.missedNotificationDao().deleteOlderThan(cutoff)
+                }
             }
         }
 
@@ -71,12 +89,21 @@ class AgentApp : Application() {
             }
         }
 
-        // Đồng bộ lại các lịch hẹn đang bật với AlarmManager
+        // Khởi tạo bộ từ vựng IPA mặc định, đặt lịch hẹn & lịch học Tiếng Anh 20:00 mỗi tối
         appScope.launch(Dispatchers.IO) {
-            runCatching { scheduledTaskManager.rescheduleAllEnabledTasks() }
+            runCatching {
+                englishCoachModule.ensureDefaultVocabularySeeded()
+                englishCoachModule.scheduleDailyStudyReminder()
+                scheduledTaskManager.rescheduleAllEnabledTasks()
+            }
         }
 
-        // Tự động nạp lại file model đã lưu nếu file còn tồn tại và Kill Switch không bật
+        wifiHomeMonitor.startMonitoring()
+
+        if (initialSettings.floatingBubbleEnabled && !initialSettings.killSwitchActive) {
+            FloatingBubbleService.start(this)
+        }
+
         val savedModel = initialSettings.selectedModelPath
         if (savedModel.isNotBlank() && !initialSettings.killSwitchActive) {
             val file = File(savedModel)
@@ -89,18 +116,20 @@ class AgentApp : Application() {
 
         AgentLogBus.info(
             "AgentApp",
-            "Khởi động Offline Local AI Agent (100% Offline, DRY_RUN=${initialSettings.dryRun})."
+            "Khởi động Offline AI Agent v2.0 (100% Offline, DRY_RUN=${initialSettings.dryRun})."
         )
     }
 
-    /**
-     * Thực thi Kill Switch khẩn cấp trên toàn hệ thống (gọi từ UI hoặc từ Persistent Notification).
-     */
+    fun speakVietnameseNotification(text: String) {
+        englishCoachModule.speakVietnamese(text)
+    }
+
     fun triggerEmergencyKillSwitch(source: String) {
         configRepository.activateKillSwitch(source)
         aiEngine.cancelAll()
         NotificationReplyService.clearAllPendingApprovals()
         AgentAccessibilityService.abortActiveOperations(source)
+        FloatingBubbleService.stop(this)
         AgentMonitorService.refreshNotificationIfRunning(this)
     }
 

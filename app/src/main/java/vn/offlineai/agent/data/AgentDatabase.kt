@@ -35,13 +35,20 @@ enum class TaskType(
         get() = !isCall
 }
 
-/**
- * Chế độ lặp lại lịch hẹn.
- */
 enum class RepeatMode(val labelVi: String) {
     ONCE("Một lần"),
     DAILY("Hàng ngày"),
     WEEKLY("Hàng tuần")
+}
+
+/**
+ * Phân loại dữ liệu bóc tách tự động bởi Offline Notification Parser hoặc Bong bóng nổi.
+ */
+enum class QuickNoteCategory(val labelVi: String) {
+    TRACKING("Mã vận đơn"),
+    DELIVERY_OTP("OTP Giao hàng"),
+    APPOINTMENT("Lịch hẹn"),
+    CLIPBOARD_NOTE("Ghi chú AI")
 }
 
 class RoomConverters {
@@ -58,11 +65,15 @@ class RoomConverters {
     @TypeConverter
     fun toRepeatMode(value: String): RepeatMode =
         runCatching { RepeatMode.valueOf(value) }.getOrDefault(RepeatMode.ONCE)
+
+    @TypeConverter
+    fun fromQuickNoteCategory(value: QuickNoteCategory): String = value.name
+
+    @TypeConverter
+    fun toQuickNoteCategory(value: String): QuickNoteCategory =
+        runCatching { QuickNoteCategory.valueOf(value) }.getOrDefault(QuickNoteCategory.CLIPBOARD_NOTE)
 }
 
-/**
- * Bảng lưu trữ bền vững danh sách lịch hẹn gọi điện / gửi tin nhắn.
- */
 @Entity(tableName = "scheduled_tasks")
 data class ScheduledTask(
     @PrimaryKey(autoGenerate = true)
@@ -78,9 +89,6 @@ data class ScheduledTask(
     val createdAtMillis: Long = System.currentTimeMillis()
 )
 
-/**
- * Bảng lưu lịch sử các lần thực thi lịch hẹn (hiển thị trong Tab Lịch hẹn).
- */
 @Entity(tableName = "task_execution_history")
 data class TaskExecutionHistory(
     @PrimaryKey(autoGenerate = true)
@@ -93,9 +101,6 @@ data class TaskExecutionHistory(
     val detail: String
 )
 
-/**
- * Bảng lưu trữ nhật ký hoạt động bền vững để hỗ trợ tự dọn dẹp log cũ sau 7 ngày.
- */
 @Entity(tableName = "persisted_logs")
 data class PersistedLogEntity(
     @PrimaryKey(autoGenerate = true)
@@ -105,6 +110,55 @@ data class PersistedLogEntity(
     val level: String,
     val tag: String,
     val message: String
+)
+
+/**
+ * Bảng lưu trữ Ghi chú nhanh: mã vận đơn (Shopee, Lazada, GHTK, J&T...), OTP giao hàng và lịch hẹn.
+ */
+@Entity(tableName = "quick_notes")
+data class QuickNoteEntity(
+    @PrimaryKey(autoGenerate = true)
+    val id: Long = 0L,
+    val category: QuickNoteCategory,
+    val extractedCodeOrTitle: String,
+    val carrierOrSource: String,
+    val rawSummary: String,
+    val eventTimeMillis: Long? = null,
+    val eventLocation: String = "",
+    val createdAtMillis: Long = System.currentTimeMillis()
+)
+
+/**
+ * Bảng lưu trữ các thông báo đáng chú ý bị bỏ lỡ khi đang đi đường / trong giờ Focus Mode,
+ * phục vụ tóm tắt khi về tới Wi-Fi nhà hoặc truy vấn `#TOMTAT` qua SMS từ xa.
+ */
+@Entity(tableName = "missed_notifications")
+data class MissedNotificationEntity(
+    @PrimaryKey(autoGenerate = true)
+    val id: Long = 0L,
+    val packageName: String,
+    val sender: String,
+    val content: String,
+    val createdAtMillis: Long = System.currentTimeMillis(),
+    val isReviewed: Boolean = false
+)
+
+/**
+ * Bảng lưu Từ vựng Tiếng Anh kèm phiên âm IPA, nghĩa tiếng Việt, câu ví dụ & tiến độ Spaced Repetition.
+ */
+@Entity(tableName = "english_vocab_cards")
+data class VocabCardEntity(
+    @PrimaryKey(autoGenerate = true)
+    val id: Long = 0L,
+    val wordOrPhrase: String,
+    val ipa: String,
+    val meaningVi: String,
+    val exampleEn: String,
+    val sourceTag: String = "Giao tiếp",
+    val boxLevel: Int = 1,
+    val nextReviewAtMillis: Long = System.currentTimeMillis(),
+    val reviewCount: Int = 0,
+    val createdAtMillis: Long = System.currentTimeMillis()
 )
 
 @Dao
@@ -155,19 +209,88 @@ interface PersistedLogDao {
     suspend fun clearAllLogs()
 }
 
+@Dao
+interface QuickNoteDao {
+    @Query("SELECT * FROM quick_notes ORDER BY createdAtMillis DESC LIMIT 150")
+    fun observeAllNotes(): Flow<List<QuickNoteEntity>>
+
+    @Query("SELECT COUNT(*) FROM quick_notes WHERE extractedCodeOrTitle = :code AND createdAtMillis > :sinceMillis")
+    suspend fun countRecentDuplicate(code: String, sinceMillis: Long): Int
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertNote(note: QuickNoteEntity): Long
+
+    @Delete
+    suspend fun deleteNote(note: QuickNoteEntity)
+
+    @Query("DELETE FROM quick_notes")
+    suspend fun clearAllNotes()
+}
+
+@Dao
+interface MissedNotificationDao {
+    @Query("SELECT * FROM missed_notifications WHERE isReviewed = 0 ORDER BY createdAtMillis DESC LIMIT 50")
+    fun observeUnreviewed(): Flow<List<MissedNotificationEntity>>
+
+    @Query("SELECT * FROM missed_notifications WHERE isReviewed = 0 ORDER BY createdAtMillis DESC LIMIT :limit")
+    suspend fun getLatestUnreviewed(limit: Int = 10): List<MissedNotificationEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertMissed(entity: MissedNotificationEntity)
+
+    @Query("UPDATE missed_notifications SET isReviewed = 1")
+    suspend fun markAllReviewed()
+
+    @Query("DELETE FROM missed_notifications WHERE createdAtMillis < :cutoffMillis")
+    suspend fun deleteOlderThan(cutoffMillis: Long)
+}
+
+@Dao
+interface VocabCardDao {
+    @Query("SELECT * FROM english_vocab_cards ORDER BY nextReviewAtMillis ASC, id DESC")
+    fun observeAllCards(): Flow<List<VocabCardEntity>>
+
+    @Query("SELECT COUNT(*) FROM english_vocab_cards")
+    suspend fun countCards(): Int
+
+    @Query("SELECT * FROM english_vocab_cards WHERE LOWER(wordOrPhrase) = LOWER(:word) LIMIT 1")
+    suspend fun findByWord(word: String): VocabCardEntity?
+
+    @Query("SELECT * FROM english_vocab_cards ORDER BY RANDOM() LIMIT :limit")
+    suspend fun getRandomCards(limit: Int = 5): List<VocabCardEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertCard(card: VocabCardEntity): Long
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertAll(cards: List<VocabCardEntity>)
+
+    @Update
+    suspend fun updateCard(card: VocabCardEntity)
+
+    @Delete
+    suspend fun deleteCard(card: VocabCardEntity)
+}
+
 @Database(
     entities = [
         ScheduledTask::class,
         TaskExecutionHistory::class,
-        PersistedLogEntity::class
+        PersistedLogEntity::class,
+        QuickNoteEntity::class,
+        MissedNotificationEntity::class,
+        VocabCardEntity::class
     ],
-    version = 1,
+    version = 2,
     exportSchema = false
 )
 @TypeConverters(RoomConverters::class)
 abstract class AgentDatabase : RoomDatabase() {
     abstract fun scheduledTaskDao(): ScheduledTaskDao
     abstract fun persistedLogDao(): PersistedLogDao
+    abstract fun quickNoteDao(): QuickNoteDao
+    abstract fun missedNotificationDao(): MissedNotificationDao
+    abstract fun vocabCardDao(): VocabCardDao
 
     companion object {
         @Volatile

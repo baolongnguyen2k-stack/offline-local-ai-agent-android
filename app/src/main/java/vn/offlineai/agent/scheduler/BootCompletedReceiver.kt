@@ -12,8 +12,7 @@ import vn.offlineai.agent.AgentApp
 import vn.offlineai.agent.core.AgentLogBus
 
 /**
- * Khôi phục toàn bộ lịch hẹn đang bật từ Room/SQLite sau khi điện thoại khởi động lại (`BOOT_COMPLETED`)
- * hoặc khi người dùng vừa cấp quyền `SCHEDULE_EXACT_ALARM`.
+ * Khôi phục toàn bộ lịch hẹn Gọi điện/Tin nhắn và nhắc lịch học Tiếng Anh 20:00 sau khi khởi động lại máy.
  */
 class BootCompletedReceiver : BroadcastReceiver() {
 
@@ -30,8 +29,10 @@ class BootCompletedReceiver : BroadcastReceiver() {
         val pendingResult = goAsync()
         CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
             try {
-                AgentLogBus.info("BootReceiver", "Nhận sự kiện '$action' -> Đang khôi phục lịch hẹn...")
-                AgentApp.instance.scheduledTaskManager.rescheduleAllEnabledTasks()
+                AgentLogBus.info("BootReceiver", "Nhận sự kiện '$action' -> Khôi phục lịch hẹn & nhắc học 20:00...")
+                val app = AgentApp.instance
+                app.scheduledTaskManager.rescheduleAllEnabledTasks()
+                app.englishCoachModule.scheduleDailyStudyReminder()
             } finally {
                 pendingResult.finish()
             }

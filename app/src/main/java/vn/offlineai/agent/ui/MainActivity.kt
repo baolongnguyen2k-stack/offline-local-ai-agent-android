@@ -1,6 +1,7 @@
 package vn.offlineai.agent.ui
 
 import android.Manifest
+import android.app.Activity
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -9,6 +10,8 @@ import android.os.Build
 import android.os.Bundle
 import android.provider.DocumentsContract
 import android.provider.Settings
+import android.speech.RecognizerIntent
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
@@ -19,14 +22,14 @@ import vn.offlineai.agent.service.AgentMonitorService
 import vn.offlineai.agent.ui.theme.OfflineAgentTheme
 
 /**
- * Activity chính điều phối cấp quyền nhanh, chọn Model từ `Documents/Models/`
- * và Export/Import cấu hình `.json`.
+ * Activity chính điều phối giao diện 5 Tab, cấp quyền hệ thống nhanh,
+ * nhận dạng giọng nói luyện phát âm Tiếng Anh và Export/Import `.json`.
  */
 class MainActivity : ComponentActivity() {
 
     private val viewModel: AgentViewModel by viewModels()
+    private var pendingPronunciationTarget: String = ""
 
-    // Bộ chọn tệp Model mở thẳng vào thư mục Documents/Models/
     private val pickModelLauncher = registerForActivityResult(
         object : ActivityResultContracts.OpenDocument() {
             override fun createIntent(context: Context, input: Array<String>): Intent {
@@ -52,22 +55,16 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    // Xuất cấu hình ra file .json
     private val exportConfigLauncher = registerForActivityResult(
         ActivityResultContracts.CreateDocument("application/json")
     ) { uri: Uri? ->
-        if (uri != null) {
-            viewModel.exportConfigToUri(this, uri)
-        }
+        if (uri != null) viewModel.exportConfigToUri(this, uri)
     }
 
-    // Nhập cấu hình từ file .json
     private val importConfigLauncher = registerForActivityResult(
         ActivityResultContracts.OpenDocument()
     ) { uri: Uri? ->
-        if (uri != null) {
-            viewModel.importConfigFromUri(this, uri)
-        }
+        if (uri != null) viewModel.importConfigFromUri(this, uri)
     }
 
     private val notificationPermLauncher = registerForActivityResult(
@@ -79,10 +76,31 @@ class MainActivity : ComponentActivity() {
         viewModel.refreshSystemStatus(this)
     }
 
-    private val runtimePermLauncher = registerForActivityResult(
-        ActivityResultContracts.RequestPermission()
+    private val multiPermLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
     ) { _ ->
         viewModel.refreshSystemStatus(this)
+    }
+
+    private val micPermLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        viewModel.refreshSystemStatus(this)
+        if (granted && pendingPronunciationTarget.isNotBlank()) {
+            launchSpeechRecognizerIntent(pendingPronunciationTarget)
+        }
+    }
+
+    private val speechRecognizerLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK) {
+            val matches = result.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
+            val spoken = matches?.firstOrNull().orEmpty()
+            if (spoken.isNotBlank()) {
+                viewModel.onSpeechRecognizedForPronunciation(pendingPronunciationTarget, spoken)
+            }
+        }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -97,11 +115,28 @@ class MainActivity : ComponentActivity() {
                     onOpenNotificationSettings = ::openNotificationListenerSettings,
                     onOpenAccessibilitySettings = ::openAccessibilitySettings,
                     onRequestExactAlarmSettings = ::openExactAlarmSettings,
+                    onOpenOverlaySettings = ::openOverlaySettings,
+                    onOpenAppInfoSettings = ::openAppInfoSettings,
                     onRequestCallPhonePermission = {
-                        runtimePermLauncher.launch(Manifest.permission.CALL_PHONE)
+                        multiPermLauncher.launch(arrayOf(Manifest.permission.CALL_PHONE))
                     },
-                    onRequestSendSmsPermission = {
-                        runtimePermLauncher.launch(Manifest.permission.SEND_SMS)
+                    onRequestSmsPermissions = {
+                        multiPermLauncher.launch(
+                            arrayOf(
+                                Manifest.permission.SEND_SMS,
+                                Manifest.permission.RECEIVE_SMS
+                            )
+                        )
+                    },
+                    onRequestMicPermissionAndListen = { targetSentence ->
+                        pendingPronunciationTarget = targetSentence
+                        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) ==
+                            PackageManager.PERMISSION_GRANTED
+                        ) {
+                            launchSpeechRecognizerIntent(targetSentence)
+                        } else {
+                            micPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                        }
                     },
                     onPickModelFile = {
                         runCatching { pickModelLauncher.launch(arrayOf("*/*")) }
@@ -130,6 +165,21 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         viewModel.refreshSystemStatus(this)
+    }
+
+    private fun launchSpeechRecognizerIntent(targetSentence: String) {
+        val accent = viewModel.settings.value.englishAccent
+        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE, accent)
+            putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
+            putExtra(RecognizerIntent.EXTRA_PROMPT, "Đọc câu mẫu:\n\"$targetSentence\"")
+        }
+        runCatching {
+            speechRecognizerLauncher.launch(intent)
+        }.onFailure {
+            Toast.makeText(this, "Thiết bị chưa cài gói nhận dạng giọng nói hệ thống.", Toast.LENGTH_SHORT).show()
+        }
     }
 
     private fun ensurePersistentMonitorStartedIfPermitted() {
@@ -163,7 +213,7 @@ class MainActivity : ComponentActivity() {
         runCatching {
             startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
         }.onFailure { err ->
-            AgentLogBus.error("Settings", "Không mở được cài đặt Notification Access: ${err.message}")
+            AgentLogBus.error("Settings", "Lỗi mở cài đặt Notification Access: ${err.message}")
         }
     }
 
@@ -171,21 +221,46 @@ class MainActivity : ComponentActivity() {
         runCatching {
             startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
         }.onFailure { err ->
-            AgentLogBus.error("Settings", "Không mở được cài đặt Accessibility: ${err.message}")
+            AgentLogBus.error("Settings", "Lỗi mở cài đặt Accessibility: ${err.message}")
         }
     }
 
     private fun openExactAlarmSettings() {
         runCatching {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                val intent = Intent(
-                    Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM,
-                    Uri.parse("package:$packageName")
+                startActivity(
+                    Intent(
+                        Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM,
+                        Uri.parse("package:$packageName")
+                    )
                 )
-                startActivity(intent)
             }
         }.onFailure { err ->
-            AgentLogBus.error("Settings", "Không mở được cài đặt Alarms & Reminders: ${err.message}")
+            AgentLogBus.error("Settings", "Lỗi mở cài đặt Alarms & Reminders: ${err.message}")
+        }
+    }
+
+    private fun openOverlaySettings() {
+        runCatching {
+            startActivity(
+                Intent(
+                    Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                    Uri.parse("package:$packageName")
+                )
+            )
+        }.onFailure { err ->
+            AgentLogBus.error("Settings", "Lỗi mở cài đặt Overlay Bong bóng nổi: ${err.message}")
+        }
+    }
+
+    private fun openAppInfoSettings() {
+        runCatching {
+            startActivity(
+                Intent(
+                    Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                    Uri.parse("package:$packageName")
+                )
+            )
         }
     }
 }

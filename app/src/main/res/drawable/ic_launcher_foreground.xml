@@ -1,14 +1,81 @@
 <?xml version="1.0" encoding="utf-8"?>
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
     android:width="108dp"
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <!-- Biểu tượng khiên AI Offline -->
+
+    <!-- Khung Khiên Lục Giác AI Bảo Mật (Emerald -> Sky Cyan Gradient) -->
+    <path android:pathData="M54,23L77,33.5V54.5C77,69.8 67.3,81.4 54,86C40.7,81.4 31,69.8 31,54.5V33.5L54,23Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:endX="78"
+                android:endY="84"
+                android:startX="30"
+                android:startY="24"
+                android:type="linear">
+                <item
+                    android:color="#34D399"
+                    android:offset="0.0" />
+                <item
+                    android:color="#10B981"
+                    android:offset="0.45" />
+                <item
+                    android:color="#0284C7"
+                    android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Lõi Khiên Tối tạo chiều sâu tương phản cao -->
     <path
-        android:fillColor="#10B981"
-        android:pathData="M54,24L30,34v20c0,16.5 10.2,31.8 24,36c13.8,-4.2 24,-19.5 24,-36V34L54,24z" />
+        android:fillColor="#0A1224"
+        android:pathData="M54,27.5L73,36.2V54.2C73,67.1 64.9,77.1 54,81.2C43.1,77.1 35,67.1 35,54.2V36.2L54,27.5Z" />
+
+    <!-- Viền sáng bên trong khiên -->
     <path
-        android:fillColor="#0F172A"
-        android:pathData="M48,54l-6,-6l-3,3l9,9l18,-18l-3,-3z" />
+        android:fillColor="#00000000"
+        android:pathData="M54,29.5L71,37.3V54C71,65.6 63.8,74.8 54,78.6C44.2,74.8 37,65.6 37,54V37.3L54,29.5Z"
+        android:strokeWidth="1.2"
+        android:strokeColor="#4D38BDF8" />
+
+    <!-- Đường mạch Neural kết nối 3 đỉnh trí tuệ nhân tạo -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M54,40L43,58H65L54,40Z"
+        android:strokeWidth="2.2"
+        android:strokeColor="#38BDF8"
+        android:strokeLineJoin="round" />
+
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M54,40V52M43,58L54,52M65,58L54,52M54,52V67"
+        android:strokeWidth="2.0"
+        android:strokeColor="#34D399"
+        android:strokeLineCap="round" />
+
+    <!-- Tâm AI Sparkle phát sáng chính giữa -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M54,46.5L56.2,51.8L61.5,54L56.2,56.2L54,61.5L51.8,56.2L46.5,54L51.8,51.8Z" />
+
+    <!-- Các nút Neural Node -->
+    <path
+        android:fillColor="#6EE7B7"
+        android:pathData="M54,39m-3,0a3,3 0,1 1,6 0a3,3 0,1 1,-6 0" />
+    <path
+        android:fillColor="#38BDF8"
+        android:pathData="M43,58m-2.8,0a2.8,2.8 0,1 1,5.6 0a2.8,2.8 0,1 1,-5.6 0" />
+    <path
+        android:fillColor="#38BDF8"
+        android:pathData="M65,58m-2.8,0a2.8,2.8 0,1 1,5.6 0a2.8,2.8 0,1 1,-5.6 0" />
+    <path
+        android:fillColor="#34D399"
+        android:pathData="M54,67.5m-2.6,0a2.6,2.6 0,1 1,5.2 0a2.6,2.6 0,1 1,-5.2 0" />
+
+    <!-- Ngôi sao AI nhỏ góc trên bên phải khiên -->
+    <path
+        android:fillColor="#A7F3D0"
+        android:pathData="M66,38L67,40.5L69.5,41.5L67,42.5L66,45L65,42.5L62.5,41.5L65,40.5Z" />
 </vector>

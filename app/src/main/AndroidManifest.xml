@@ -2,40 +2,66 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
 
-    <!-- CAM KẾT OFFLINE 100%: Chủ động loại bỏ mọi quyền INTERNET kể cả từ thư viện phụ thuộc -->
+    <!-- CAM KẾT OFFLINE 100%: Chủ động loại bỏ quyền INTERNET ở mức hệ điều hành (không thể mở socket mạng) -->
     <uses-permission
         android:name="android.permission.INTERNET"
         tools:node="remove" />
-    <uses-permission
-        android:name="android.permission.ACCESS_NETWORK_STATE"
-        tools:node="remove" />
 
-    <!-- Quyền thông báo & Foreground Service cho nút Kill Switch khẩn cấp -->
+    <!-- Quyền thông báo & Foreground Service (Kill Switch & Bong bóng nổi) -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
 
-    <!-- Quyền cho tính năng Hẹn giờ Gọi điện & Gửi tin nhắn (ScheduledTaskManager) -->
+    <!-- Quyền Bong bóng nổi (Floating Bubble Overlay) -->
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+
+    <!-- Quyền Hẹn giờ Gọi điện, Gửi SMS & SMS điều khiển từ xa (Fallback) -->
     <uses-permission android:name="android.permission.CALL_PHONE" />
     <uses-permission android:name="android.permission.SEND_SMS" />
+    <uses-permission android:name="android.permission.RECEIVE_SMS" />
     <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
 
-    <uses-feature
-        android:name="android.hardware.telephony"
-        android:required="false" />
+    <!-- Quyền nhận diện trạng thái Bluetooth (tai nghe) & Wi-Fi cục bộ (không truy cập Internet) -->
+    <uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30" />
+    <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
+    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
 
-    <!-- Quyền đọc thư mục Documents/Models trên các thiết bị Android cũ (<= Android 12) -->
+    <!-- Quyền Micro cho tính năng Luyện phát âm Tiếng Anh Offline (SpeechRecognizer) -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+
+    <!-- Quyền đọc thư mục Documents/Models trên Android <= 12 -->
     <uses-permission
         android:name="android.permission.READ_EXTERNAL_STORAGE"
         android:maxSdkVersion="32" />
 
-    <!-- Cho phép truy vấn Intent mở ứng dụng trên Android 11+ (trừ các app trong SafetyGuard) -->
+    <uses-feature
+        android:name="android.hardware.telephony"
+        android:required="false" />
+    <uses-feature
+        android:name="android.hardware.microphone"
+        android:required="false" />
+    <uses-feature
+        android:name="android.hardware.bluetooth"
+        android:required="false" />
+
+    <!-- Cho phép truy vấn mở ứng dụng, TTS, SpeechRecognizer & Lịch trên Android 11+ -->
     <queries>
         <intent>
             <action android:name="android.intent.action.MAIN" />
             <category android:name="android.intent.category.LAUNCHER" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.TTS_SERVICE" />
+        </intent>
+        <intent>
+            <action android:name="android.speech.RecognitionService" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.INSERT" />
+            <data android:mimeType="vnd.android.cursor.dir/event" />
         </intent>
     </queries>
 
@@ -58,7 +84,7 @@
             </intent-filter>
         </activity>
 
-        <!-- Dịch vụ đọc & tự động trả lời thông báo ngầm qua RemoteInput -->
+        <!-- 1. Dịch vụ đọc thông báo, Auto-Reply ngầm, Smart Relay Huawei Watch & Bắt mã vận đơn/lịch hẹn -->
         <service
             android:name=".service.NotificationReplyService"
             android:exported="true"
@@ -69,7 +95,7 @@
             </intent-filter>
         </service>
 
-        <!-- Dịch vụ hỗ trợ điều khiển ứng dụng khác theo lệnh JSON & lịch hẹn Zalo/Messenger -->
+        <!-- 2. Dịch vụ Trợ năng điều khiển ứng dụng khác & Zalo/Messenger -->
         <service
             android:name=".service.AgentAccessibilityService"
             android:exported="true"
@@ -83,17 +109,34 @@
                 android:resource="@xml/accessibility_service_config" />
         </service>
 
-        <!-- Foreground Service hiển thị Persistent Notification kèm nút Kill Switch -->
+        <!-- 3. Foreground Service hiển thị Persistent Notification kèm nút Kill Switch -->
         <service
             android:name=".service.AgentMonitorService"
             android:exported="false"
             android:foregroundServiceType="specialUse">
             <property
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
-                android:value="Hiển thị thanh trạng thái bảo vệ an toàn và nút Kill Switch khẩn cấp cho Local AI Agent." />
+                android:value="Hiển thị trạng thái bảo vệ an toàn và nút Kill Switch khẩn cấp cho Local AI Agent." />
         </service>
 
-        <!-- Receiver xử lý nút Kill Switch bấm trực tiếp từ Persistent Notification -->
+        <!-- 4. Quick Settings Tile kéo xuống từ thanh trạng thái Android -->
+        <service
+            android:name=".service.AgentQuickTileService"
+            android:exported="true"
+            android:icon="@drawable/ic_qs_ai_shield"
+            android:label="@string/quick_tile_label"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+        </service>
+
+        <!-- 5. Dịch vụ Bong bóng nổi (Floating Bubble) dịch nhanh, tóm tắt clipboard & đọc màn hình -->
+        <service
+            android:name=".service.FloatingBubbleService"
+            android:exported="false" />
+
+        <!-- Receiver xử lý nút Kill Switch khẩn cấp -->
         <receiver
             android:name=".service.KillSwitchReceiver"
             android:exported="false">
@@ -112,7 +155,7 @@
             </intent-filter>
         </receiver>
 
-        <!-- Receiver xử lý AlarmManager cho ScheduledTaskManager (Đếm ngược trước 15s, Thực hiện ngay, Hủy) -->
+        <!-- Receiver xử lý AlarmManager cho ScheduledTaskManager & Nhắc học Tiếng Anh 20:00 -->
         <receiver
             android:name=".scheduler.ScheduledTaskReceiver"
             android:exported="false">
@@ -121,10 +164,11 @@
                 <action android:name="vn.offlineai.agent.ACTION_TASK_EXECUTE" />
                 <action android:name="vn.offlineai.agent.ACTION_TASK_RUN_NOW" />
                 <action android:name="vn.offlineai.agent.ACTION_TASK_CANCEL" />
+                <action android:name="vn.offlineai.agent.ACTION_ENGLISH_STUDY_ALARM" />
             </intent-filter>
         </receiver>
 
-        <!-- Receiver khôi phục toàn bộ lịch hẹn sau khi khởi động lại điện thoại hoặc cấp quyền Exact Alarm -->
+        <!-- Receiver khôi phục toàn bộ lịch hẹn & lịch học Tiếng Anh 20:00 sau khi khởi động lại máy -->
         <receiver
             android:name=".scheduler.BootCompletedReceiver"
             android:exported="true">
@@ -133,6 +177,27 @@
                 <action android:name="android.intent.action.QUICKBOOT_POWERON" />
                 <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
                 <action android:name="android.app.action.SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED" />
+            </intent-filter>
+        </receiver>
+
+        <!-- Receiver tự đổi chế độ khi kết nối tai nghe Bluetooth -->
+        <receiver
+            android:name=".trigger.BluetoothContextReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.bluetooth.device.action.ACL_CONNECTED" />
+                <action android:name="android.bluetooth.device.action.ACL_DISCONNECTED" />
+                <action android:name="android.bluetooth.headset.profile.action.CONNECTION_STATE_CHANGED" />
+            </intent-filter>
+        </receiver>
+
+        <!-- Receiver SMS điều khiển từ xa (#PIN, #TOMTAT, #KILL từ số điện thoại tin cậy) -->
+        <receiver
+            android:name=".trigger.SmsRemoteReceiver"
+            android:exported="true"
+            android:permission="android.permission.BROADCAST_SMS">
+            <intent-filter android:priority="999">
+                <action android:name="android.provider.Telephony.SMS_RECEIVED" />
             </intent-filter>
         </receiver>
 

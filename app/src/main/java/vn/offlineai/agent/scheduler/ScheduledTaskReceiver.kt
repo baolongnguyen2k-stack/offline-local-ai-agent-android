@@ -10,20 +10,28 @@ import kotlinx.coroutines.launch
 import vn.offlineai.agent.AgentApp
 
 /**
- * BroadcastReceiver nhận sự kiện từ [android.app.AlarmManager] và các nút tương tác trên
- * thông báo đếm ngược 15 giây ([THỰC HIỆN NGAY] / [HỦY]).
+ * BroadcastReceiver nhận sự kiện từ [android.app.AlarmManager] cho cả:
+ * - Lịch hẹn Gọi điện / Gửi tin nhắn (`ScheduledTaskManager`)
+ * - Nhắc lịch học Tiếng Anh tự động lúc 20:00 mỗi tối (`EnglishCoachModule`)
  */
 class ScheduledTaskReceiver : BroadcastReceiver() {
 
     override fun onReceive(context: Context, intent: Intent?) {
         val action = intent?.action ?: return
-        val taskId = intent.getLongExtra(EXTRA_TASK_ID, -1L)
-        if (taskId <= 0L) return
 
         val pendingResult = goAsync()
         CoroutineScope(SupervisorJob() + Dispatchers.Default).launch {
             try {
-                val manager = AgentApp.instance.scheduledTaskManager
+                val app = AgentApp.instance
+                if (action == ACTION_ENGLISH_STUDY_ALARM) {
+                    app.englishCoachModule.triggerEveningStudySessionAndSend5Words()
+                    return@launch
+                }
+
+                val taskId = intent.getLongExtra(EXTRA_TASK_ID, -1L)
+                if (taskId <= 0L) return@launch
+
+                val manager = app.scheduledTaskManager
                 when (action) {
                     ACTION_TASK_PRE_ALARM -> manager.handlePreExecution15Seconds(taskId)
                     ACTION_TASK_EXECUTE -> manager.executeTask(taskId, triggeredManually = false)
@@ -41,6 +49,7 @@ class ScheduledTaskReceiver : BroadcastReceiver() {
         const val ACTION_TASK_EXECUTE = "vn.offlineai.agent.ACTION_TASK_EXECUTE"
         const val ACTION_TASK_RUN_NOW = "vn.offlineai.agent.ACTION_TASK_RUN_NOW"
         const val ACTION_TASK_CANCEL = "vn.offlineai.agent.ACTION_TASK_CANCEL"
+        const val ACTION_ENGLISH_STUDY_ALARM = "vn.offlineai.agent.ACTION_ENGLISH_STUDY_ALARM"
         const val EXTRA_TASK_ID = "extra_scheduled_task_id"
     }
 }

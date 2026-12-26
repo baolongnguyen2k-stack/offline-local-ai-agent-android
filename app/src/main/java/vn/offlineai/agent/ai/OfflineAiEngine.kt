@@ -19,9 +19,6 @@ import java.io.File
 import java.io.FileOutputStream
 import java.util.concurrent.atomic.AtomicBoolean
 
-/**
- * Trạng thái nạp model của AI Engine.
- */
 data class AiEngineState(
     val isLoaded: Boolean = false,
     val isLoading: Boolean = false,
@@ -32,14 +29,17 @@ data class AiEngineState(
 )
 
 /**
+ * Kết quả hội thoại Tiếng Anh giao tiếp từ [OfflineAiEngine]:
+ * gồm lời đáp theo tình huống (Roleplay), sửa lỗi ngữ pháp ngắn gọn và gợi ý diễn đạt tự nhiên.
+ */
+data class EnglishRoleplayReply(
+    val aiReplyEn: String,
+    val grammarFix: String,
+    val naturalSuggestion: String
+)
+
+/**
  * Bộ não AI Offline chạy hoàn toàn trên điện thoại bằng MediaPipe LLM Inference API.
- *
- * Tính năng cốt lõi:
- * 1. Nạp trực tiếp model lượng tử hóa nhẹ (`.task`, `.bin`, `.litertlm`) từ `Documents/Models/`.
- * 2. Bộ lọc bảo vệ Pin & Nhiệt độ: tự động tạm ngưng chạy model AI nặng khi pin < 15% hoặc
- *    máy quá nóng (>= 41°C / Thermal SEVERE), chuyển mượt sang xử lý theo luật/mẫu có sẵn.
- * 3. Hỗ trợ Rule-based trước, AI sau để tiết kiệm pin, tóm tắt nhóm chat dài, và viết lại
- *    câu chữ lịch hẹn tự nhiên hơn trước giờ gửi 15 giây (`aiRewrite`).
  */
 class OfflineAiEngine(context: Context) {
 
@@ -53,9 +53,6 @@ class OfflineAiEngine(context: Context) {
     private val _state = MutableStateFlow(AiEngineState())
     val state: StateFlow<AiEngineState> = _state.asStateFlow()
 
-    /**
-     * Quét danh sách các file model khả dụng trong `Documents/Models/` và `filesDir/models/`.
-     */
     fun scanAvailableModelFiles(): List<File> {
         val supportedExtensions = setOf("task", "bin", "litertlm", "gguf")
         val found = LinkedHashMap<String, File>()
@@ -85,9 +82,6 @@ class OfflineAiEngine(context: Context) {
         return found.values.sortedBy { it.name.lowercase() }
     }
 
-    /**
-     * Nhập file model từ trình chọn tệp SAF vào bộ nhớ ứng dụng để tương thích Scoped Storage Android 11-16.
-     */
     suspend fun importModelFromUri(uri: Uri): Result<File> = withContext(Dispatchers.IO) {
         runCatching {
             val fileName = resolveFileName(uri) ?: "offline_model.task"
@@ -121,9 +115,6 @@ class OfflineAiEngine(context: Context) {
         }
     }
 
-    /**
-     * Nạp file model lượng tử hóa vào MediaPipe [LlmInference].
-     */
     suspend fun loadModel(modelPath: String): Result<Unit> = withContext(Dispatchers.Default) {
         inferenceMutex.withLock {
             runCatching {
@@ -133,12 +124,12 @@ class OfflineAiEngine(context: Context) {
                     "Không tìm thấy file model tại: $modelPath"
                 }
                 require(file.canRead()) {
-                    "Không có quyền đọc file: $modelPath (Hãy dùng nút 'Chọn file Model' để cấp quyền SAF)."
+                    "Không có quyền đọc file: $modelPath (Hãy dùng nút 'Chọn file Model')."
                 }
 
                 if (file.extension.equals("gguf", ignoreCase = true)) {
                     throw IllegalArgumentException(
-                        "File '${file.name}' có định dạng .gguf (llama.cpp). Engine MediaPipe yêu cầu định dạng .task / .bin / .litertlm (ví dụ Gemma 2B/3B INT4)."
+                        "File '${file.name}' có định dạng .gguf. Engine MediaPipe yêu cầu định dạng .task / .bin / .litertlm (ví dụ Gemma 2B/3B INT4)."
                     )
                 }
 
@@ -177,22 +168,12 @@ class OfflineAiEngine(context: Context) {
         }
     }
 
-    /**
-     * Kiểm tra bộ lọc bảo vệ Pin (< 15%) và Nhiệt độ trước khi chạy tác vụ AI nặng.
-     * @return Lý do tạm ngưng nếu không an toàn, hoặc `null` nếu đủ điều kiện chạy LLM.
-     */
     private fun checkBatteryThermalBypass(guardEnabled: Boolean): String? {
         if (!guardEnabled) return null
         val health = DeviceHealthMonitor.readSnapshot(appContext)
         return health.heavyAiBypassReason
     }
 
-    /**
-     * Sinh câu trả lời tự động theo chiến lược:
-     * 1. Rule-based trước (nếu `ruleFirstEnabled = true` và tin nhắn khớp mẫu đơn giản).
-     * 2. Kiểm tra bảo vệ Pin/Nhiệt (`batteryThermalGuardEnabled`): nếu pin < 15% hoặc nóng máy -> trả về mẫu Rule.
-     * 3. Gọi MediaPipe LLM offline để hiểu ngữ cảnh sâu khi cần thiết.
-     */
     suspend fun generateAutoReply(
         systemPrompt: String,
         appLabel: String,
@@ -203,45 +184,31 @@ class OfflineAiEngine(context: Context) {
     ): String = withContext(Dispatchers.Default) {
         if (abortRequested.get()) return@withContext ""
 
-        // BƯỚC 1: Rule-based trước, AI sau (tiết kiệm pin cho các câu chào/hỏi nhanh phổ biến)
         if (ruleFirstEnabled) {
             val quickRuleReply = matchSimpleRuleReply(incomingMessage, systemPrompt)
             if (quickRuleReply != null) {
-                AgentLogBus.info(
-                    "RuleEngine",
-                    "Xử lý nhanh bằng Rule-based (tiết kiệm pin, không cần gọi LLM)."
-                )
+                AgentLogBus.info("RuleEngine", "Xử lý nhanh bằng Rule-based (tiết kiệm pin).")
                 return@withContext quickRuleReply
             }
         }
 
-        // BƯỚC 2: Bộ lọc bảo vệ Pin (< 15%) & Nhiệt độ
         val bypassReason = checkBatteryThermalBypass(batteryThermalGuardEnabled)
         if (bypassReason != null) {
             AgentLogBus.security(
                 "ThermalGuard",
-                "Tạm ngưng chạy model AI nặng do [$bypassReason] -> chuyển về trả lời theo mẫu có sẵn."
+                "Tạm ngưng model AI nặng do [$bypassReason] -> trả lời theo mẫu có sẵn."
             )
             return@withContext buildRuleFallbackReply(systemPrompt)
         }
 
-        // BƯỚC 3: Gọi Offline LLM khi đã nạp model
-        val activeEngine = llmInference
-        if (activeEngine == null) {
-            AgentLogBus.info(
-                "OfflineAI",
-                "Model LLM chưa nạp -> sử dụng phản hồi quy tắc Offline."
-            )
-            return@withContext buildRuleFallbackReply(systemPrompt)
-        }
+        val activeEngine = llmInference ?: return@withContext buildRuleFallbackReply(systemPrompt)
 
         val formattedPrompt = buildString {
             appendLine("<start_of_turn>user")
-            appendLine("Bạn là trợ lý trả lời tin nhắn tự động trên điện thoại của người dùng.")
+            appendLine("Bạn là trợ lý trả lời tin nhắn tự động trên điện thoại.")
             appendLine("Quy tắc bắt buộc: $systemPrompt")
-            appendLine("Chỉ trả về ĐÚNG nội dung câu trả lời gửi cho người nhắn, không giải thích thêm, không dùng ngoặc kép.")
-            appendLine("Ứng dụng: $appLabel")
-            appendLine("Người gửi: $sender")
+            appendLine("Chỉ trả về ĐÚNG nội dung câu trả lời gửi cho người nhắn, không giải thích thêm.")
+            appendLine("Ứng dụng: $appLabel | Người gửi: $sender")
             appendLine("Tin nhắn đến: $incomingMessage")
             append("<end_of_turn>\n<start_of_turn>model\n")
         }
@@ -257,8 +224,41 @@ class OfflineAiEngine(context: Context) {
     }
 
     /**
-     * Tóm tắt cụm thông báo dài từ nhóm chat để người dùng nắm nhanh nội dung chính.
+     * Tóm tắt thông báo dài thành 1–2 dòng cực ngắn (< 60 ký tự) chuẩn hóa cho đồng hồ Huawei Watch Fit SE.
      */
+    suspend fun summarizeForWatchUnder60Chars(
+        sender: String,
+        longMessage: String,
+        batteryThermalGuardEnabled: Boolean = true
+    ): String = withContext(Dispatchers.Default) {
+        val compactRule = compressForWatchDeterministic(longMessage)
+        val activeEngine = llmInference
+        val bypassReason = checkBatteryThermalBypass(batteryThermalGuardEnabled)
+
+        if (activeEngine == null || bypassReason != null || longMessage.length <= 85) {
+            return@withContext compactRule
+        }
+
+        val prompt = buildString {
+            appendLine("<start_of_turn>user")
+            appendLine("Tóm tắt tin nhắn sau thành 1 câu tiếng Việt DƯỚI 55 KÝ TỰ để hiển thị trên đồng hồ thông minh.")
+            appendLine("Chỉ xuất đúng nội dung tóm tắt, giữ lại giờ hẹn/mã số quan trọng:")
+            appendLine("Người gửi: $sender | Tin: ${longMessage.take(350)}")
+            append("<end_of_turn>\n<start_of_turn>model\n")
+        }
+
+        val llmOut = runInferencePrompt(activeEngine, prompt, temperature = 0.2f)
+            .lineSequence()
+            .map { it.trim().removeSurrounding("\"") }
+            .firstOrNull { it.isNotEmpty() }
+
+        if (llmOut.isNullOrBlank()) {
+            compactRule
+        } else {
+            truncateUnder60Chars(llmOut)
+        }
+    }
+
     suspend fun summarizeGroupMessages(
         groupTitle: String,
         messages: List<String>,
@@ -270,12 +270,12 @@ class OfflineAiEngine(context: Context) {
         val bypassReason = checkBatteryThermalBypass(batteryThermalGuardEnabled)
         val activeEngine = llmInference
         if (bypassReason != null || activeEngine == null) {
-            return@withContext "Nhóm '$groupTitle' (${messages.size} tin mới): ${combined.take(160)}..."
+            return@withContext "Nhóm '$groupTitle' (${messages.size} tin): ${combined.take(140)}..."
         }
 
         val prompt = buildString {
             appendLine("<start_of_turn>user")
-            appendLine("Hãy tóm tắt ngắn gọn dưới 25 từ bằng tiếng Việt nội dung chính của các tin nhắn nhóm '$groupTitle' sau:")
+            appendLine("Tóm tắt ngắn gọn dưới 25 từ bằng tiếng Việt nội dung chính của nhóm '$groupTitle':")
             messages.takeLast(8).forEach { appendLine("- $it") }
             append("<end_of_turn>\n<start_of_turn>model\n")
         }
@@ -283,36 +283,23 @@ class OfflineAiEngine(context: Context) {
             .lineSequence()
             .firstOrNull { it.isNotBlank() }
             ?.take(180)
-            ?: "Nhóm '$groupTitle' (${messages.size} tin mới): ${combined.take(160)}..."
+            ?: "Nhóm '$groupTitle' (${messages.size} tin): ${combined.take(140)}..."
     }
 
-    /**
-     * Viết lại nội dung tin nhắn hẹn giờ tự nhiên, lịch sự hơn trước giờ gửi 15 giây (`aiRewrite = true`).
-     */
     suspend fun rewriteScheduledMessage(
         originalMessage: String,
         targetNameOrPhone: String,
         batteryThermalGuardEnabled: Boolean = true
     ): String = withContext(Dispatchers.Default) {
         if (originalMessage.isBlank() || abortRequested.get()) return@withContext originalMessage
-
         val bypassReason = checkBatteryThermalBypass(batteryThermalGuardEnabled)
-        if (bypassReason != null) {
-            AgentLogBus.security(
-                "ThermalGuard",
-                "Bỏ qua AI viết lại tin nhắn hẹn giờ do [$bypassReason] -> giữ nguyên nội dung gốc."
-            )
-            return@withContext originalMessage
-        }
-
-        val activeEngine = llmInference ?: return@withContext originalMessage
+        val activeEngine = llmInference
+        if (bypassReason != null || activeEngine == null) return@withContext originalMessage
 
         val prompt = buildString {
             appendLine("<start_of_turn>user")
-            appendLine("Hãy viết lại tin nhắn sau cho tự nhiên, lịch sự bằng tiếng Việt nhưng giữ nguyên 100% ý chính và thông tin quan trọng.")
-            appendLine("Chỉ trả về đúng câu tin nhắn đã viết lại, không thêm lời giải thích.")
-            appendLine("Người nhận: $targetNameOrPhone")
-            appendLine("Tin nhắn gốc: $originalMessage")
+            appendLine("Viết lại tin nhắn sau cho tự nhiên, lịch sự bằng tiếng Việt, giữ nguyên 100% ý chính. Chỉ xuất đúng câu tin nhắn:")
+            appendLine("Người nhận: $targetNameOrPhone | Gốc: $originalMessage")
             append("<end_of_turn>\n<start_of_turn>model\n")
         }
 
@@ -326,8 +313,105 @@ class OfflineAiEngine(context: Context) {
     }
 
     /**
-     * Sinh lệnh điều khiển giao diện ở định dạng JSON chuẩn cho [vn.offlineai.agent.service.AgentAccessibilityService].
+     * Luyện giao tiếp Tiếng Anh (Roleplay + Sửa lỗi ngữ pháp + Gợi ý câu tự nhiên).
+     * Hoạt động mượt cả khi đã nạp LLM MediaPipe lẫn khi chạy Offline Grammar Coach tích hợp sẵn.
      */
+    suspend fun chatEnglishRoleplay(
+        topic: String,
+        userEnglishText: String,
+        fallbackCoach: (String, String) -> EnglishRoleplayReply,
+        batteryThermalGuardEnabled: Boolean = true
+    ): EnglishRoleplayReply = withContext(Dispatchers.Default) {
+        val cleanInput = userEnglishText.trim()
+        val activeEngine = llmInference
+        val bypassReason = checkBatteryThermalBypass(batteryThermalGuardEnabled)
+
+        if (activeEngine == null || bypassReason != null) {
+            return@withContext fallbackCoach(topic, cleanInput)
+        }
+
+        val prompt = buildString {
+            appendLine("<start_of_turn>user")
+            appendLine("You are a friendly English speaking coach in a roleplay about '$topic'.")
+            appendLine("User said: \"$cleanInput\"")
+            appendLine("Respond in EXACTLY 3 lines starting with these prefixes:")
+            appendLine("REPLY: <your natural 1-2 sentence English response continuing the roleplay>")
+            appendLine("FIX: <concise grammar check in Vietnamese/English, or 'Câu của bạn đúng ngữ pháp!'>")
+            appendLine("NATURAL: <a more native-sounding English way to say the user's sentence>")
+            append("<end_of_turn>\n<start_of_turn>model\n")
+        }
+
+        val raw = runInferencePrompt(activeEngine, prompt, temperature = 0.45f)
+        if (raw.isBlank()) return@withContext fallbackCoach(topic, cleanInput)
+
+        var replyLine = ""
+        var fixLine = ""
+        var naturalLine = ""
+        raw.lines().forEach { line ->
+            val t = line.trim()
+            when {
+                t.startsWith("REPLY:", ignoreCase = true) -> replyLine = t.substringAfter(':').trim()
+                t.startsWith("FIX:", ignoreCase = true) -> fixLine = t.substringAfter(':').trim()
+                t.startsWith("NATURAL:", ignoreCase = true) -> naturalLine = t.substringAfter(':').trim()
+            }
+        }
+
+        if (replyLine.isBlank()) {
+            val fb = fallbackCoach(topic, cleanInput)
+            EnglishRoleplayReply(
+                aiReplyEn = raw.lineSequence().firstOrNull { it.isNotBlank() }?.take(200) ?: fb.aiReplyEn,
+                grammarFix = fixLine.ifBlank { fb.grammarFix },
+                naturalSuggestion = naturalLine.ifBlank { fb.naturalSuggestion }
+            )
+        } else {
+            EnglishRoleplayReply(
+                aiReplyEn = replyLine,
+                grammarFix = fixLine.ifBlank { "Câu diễn đạt rõ ý!" },
+                naturalSuggestion = naturalLine.ifBlank { cleanInput }
+            )
+        }
+    }
+
+    /**
+     * Tóm tắt hoặc dịch nhanh đoạn văn bản từ Bong bóng nổi (Floating Bubble).
+     */
+    suspend fun quickSummarizeOrTranslate(
+        sourceText: String,
+        translateToVietnamese: Boolean,
+        offlineLookupFallback: (String) -> String,
+        batteryThermalGuardEnabled: Boolean = true
+    ): String = withContext(Dispatchers.Default) {
+        val cleaned = sourceText.trim()
+        if (cleaned.isEmpty()) return@withContext "Clipboard hoặc màn hình hiện đang trống."
+
+        val activeEngine = llmInference
+        val bypassReason = checkBatteryThermalBypass(batteryThermalGuardEnabled)
+
+        if (activeEngine == null || bypassReason != null) {
+            return@withContext if (translateToVietnamese) {
+                offlineLookupFallback(cleaned)
+            } else {
+                "Tóm tắt nhanh (${cleaned.split(Regex("\\s+")).size} từ): ${cleaned.replace("\n", " ").take(160)}..."
+            }
+        }
+
+        val instruction = if (translateToVietnamese) {
+            "Dịch ngắn gọn đoạn văn/từ tiếng Anh sau sang tiếng Việt tự nhiên (kèm giải thích ngắn nếu là cụm từ):"
+        } else {
+            "Tóm tắt ý chính của đoạn văn sau dưới 35 từ bằng tiếng Việt:"
+        }
+
+        val prompt = buildString {
+            appendLine("<start_of_turn>user")
+            appendLine(instruction)
+            appendLine(cleaned.take(800))
+            append("<end_of_turn>\n<start_of_turn>model\n")
+        }
+
+        runInferencePrompt(activeEngine, prompt, temperature = 0.3f)
+            .ifBlank { offlineLookupFallback(cleaned) }
+    }
+
     suspend fun generateAccessibilityCommandJson(
         userInstruction: String,
         screenSummary: String,
@@ -335,7 +419,6 @@ class OfflineAiEngine(context: Context) {
     ): String = withContext(Dispatchers.Default) {
         val bypassReason = checkBatteryThermalBypass(batteryThermalGuardEnabled)
         if (bypassReason != null) {
-            AgentLogBus.security("ThermalGuard", "Tạm ngưng sinh lệnh AI do [$bypassReason].")
             return@withContext """{"action":"NONE","reason":"Tạm ngưng AI nặng do $bypassReason"}"""
         }
 
@@ -344,15 +427,13 @@ class OfflineAiEngine(context: Context) {
 
         val prompt = buildString {
             appendLine("<start_of_turn>user")
-            appendLine("Bạn là Android Accessibility AI Agent chạy offline.")
-            appendLine("Chỉ xuất ra DUY NHẤT 1 đối tượng JSON hợp lệ:")
-            appendLine("""- Mở app: {"action":"OPEN_APP","packageName":"com.zing.zalo"}""")
-            appendLine("""- Bấm nút: {"action":"CLICK","text":"Gửi","viewId":"","contentDesc":""}""")
-            appendLine("""- Nhập chữ: {"action":"SET_TEXT","text":"Xin chào","targetText":"Nhập tin nhắn"}""")
-            appendLine("""- Vuốt: {"action":"SWIPE","startX":500,"startY":1400,"endX":500,"endY":400,"durationMs":350}""")
-            appendLine("""- Phím hệ thống: {"action":"BACK"} hoặc {"action":"HOME"}""")
-            appendLine("Cây giao diện đã nén:")
-            appendLine(screenSummary.take(1500))
+            appendLine("Bạn là Android Accessibility AI Agent chạy offline. Chỉ xuất DUY NHẤT 1 JSON hợp lệ:")
+            appendLine("""- {"action":"OPEN_APP","packageName":"com.zing.zalo"}""")
+            appendLine("""- {"action":"CLICK","text":"Gửi","viewId":"","contentDesc":""}""")
+            appendLine("""- {"action":"SET_TEXT","text":"Xin chào","targetText":"Nhập tin nhắn"}""")
+            appendLine("""- {"action":"SWIPE","startX":500,"startY":1400,"endX":500,"endY":400,"durationMs":350}""")
+            appendLine("""- {"action":"BACK"} hoặc {"action":"HOME"}""")
+            appendLine("Cây giao diện đã nén:\n${screenSummary.take(1500)}")
             appendLine("Yêu cầu: $userInstruction")
             append("<end_of_turn>\n<start_of_turn>model\n")
         }
@@ -435,24 +516,17 @@ class OfflineAiEngine(context: Context) {
     }
 
     companion object {
+        const val WATCH_MAX_CHARS = 58
+
         private val SIMPLE_GREETING_TOKENS = setOf(
             "alo", "hi", "hello", "chào", "chao", "ê", "ơi", "oi", "ping",
             "bạn ơi", "ban oi", "anh ơi", "chị ơi", "em ơi", "đâu rồi", "rảnh không"
         )
 
-        /**
-         * Bộ lọc Rule-based xử lý nhanh các tin nhắn chào hỏi ngắn hoặc ping đơn giản
-         * mà không cần đánh thức LLM (tiết kiệm pin đáng kể).
-         * Trả về `null` nếu tin nhắn dài/có ngữ cảnh riêng cần LLM suy luận.
-         */
         fun matchSimpleRuleReply(incomingMessage: String, systemPrompt: String): String? {
-            val cleaned = incomingMessage.trim().lowercase()
-                .trimEnd('?', '!', '.', ',')
+            val cleaned = incomingMessage.trim().lowercase().trimEnd('?', '!', '.', ',')
             if (cleaned.isEmpty()) return null
-
-            if (cleaned.length <= 18 && (cleaned in SIMPLE_GREETING_TOKENS ||
-                    SIMPLE_GREETING_TOKENS.any { cleaned == it })
-            ) {
+            if (cleaned.length <= 18 && cleaned in SIMPLE_GREETING_TOKENS) {
                 return buildRuleFallbackReply(systemPrompt)
             }
             return null
@@ -467,6 +541,25 @@ class OfflineAiEngine(context: Context) {
                     "Hiện mình đang trong cuộc họp, mình sẽ nhắn lại ngay khi họp xong nhé!"
                 else ->
                     "Hiện mình đang bận chút việc, mình sẽ phản hồi lại ngay khi rảnh nhé!"
+            }
+        }
+
+        /**
+         * Rút gọn thông báo dài thành chuỗi chuẩn hóa dưới 60 ký tự cho Huawei Watch Fit SE.
+         */
+        fun compressForWatchDeterministic(rawMessage: String): String {
+            val oneLine = rawMessage
+                .replace(Regex("\\s+"), " ")
+                .trim()
+            return truncateUnder60Chars(oneLine)
+        }
+
+        fun truncateUnder60Chars(text: String): String {
+            val clean = text.replace(Regex("\\s+"), " ").trim()
+            return if (clean.length <= WATCH_MAX_CHARS) {
+                clean
+            } else {
+                clean.take(WATCH_MAX_CHARS - 1).trimEnd() + "…"
             }
         }
 
